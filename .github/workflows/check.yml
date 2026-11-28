@@ -22,6 +22,6 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: packages/transport/package-lock.json
-      - run: npm ci
-      - run: npm test
-      - run: npm pack --dry-run
+      - run: npm --prefix . --workspaces=false ci
+      - run: npm --prefix . --workspaces=false test
+      - run: npm --prefix . --workspaces=false pack --dry-run
