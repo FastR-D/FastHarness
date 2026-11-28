@@ -1,0 +1,4 @@
+{
+  "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "Bundler", "strict": true, "noEmit": true, "skipLibCheck": true, "allowImportingTsExtensions": true, "jsx": "react-jsx", "types": ["bun"], "lib": ["ES2022", "DOM", "DOM.Iterable"] },
+  "include": ["apps/**/*.ts", "apps/**/*.tsx", "packages/protocol/src/**/*.ts", "packages/client/src/**/*.ts", "packages/runtime/**/*.ts", "scripts/**/*.ts"]
+}

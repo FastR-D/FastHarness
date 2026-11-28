@@ -1,0 +1,1 @@
+{ "name": "@fastrd/harness-runtime", "version": "1.0.0", "private": true, "type": "module", "exports": "./src/server.ts", "dependencies": { "@fastrd/harness-protocol": "workspace:*", "@fastrd/harness-transport": "workspace:*", "jose": "^6.1.0" } }
