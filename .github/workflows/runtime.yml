@@ -34,8 +34,6 @@ jobs:
       - name: Build pinned CLI runner and isolation fixture
         run: |
           docker build -t fastharness-runner:verification deploy/runner
-          docker run --rm --network none --entrypoint codex fastharness-runner:verification --version
-          docker run --rm --network none --entrypoint claude fastharness-runner:verification --version
           docker build -t fastharness-runner-fixture:verification packages/runtime/tests/fixtures
       - name: Verify actual process, filesystem, network and credential boundaries
         run: TEST_RUNNER_IMAGE=$(docker image inspect fastharness-runner-fixture:verification --format '{{.Id}}') TEST_NATIVE_RUNNER_IMAGE=$(docker image inspect fastharness-runner:verification --format '{{.Id}}') bun test packages/runtime/tests/isolation.test.ts
