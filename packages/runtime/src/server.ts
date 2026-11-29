@@ -55,6 +55,7 @@ export class Runtime {
       const principal = await this.authenticate(request)
       const url = new URL(request.url), path = url.pathname.replace(/^\/api\/harness\/v1/, '').split('/').filter(Boolean)
       if(this.options.mode==='cloud'&&principal.subject==='local'&&!['info','profiles','configuration'].includes(path[0]))throw new HarnessError(403,'USER_IDENTITY_REQUIRED','Management credentials cannot execute user tasks')
+      if(this.options.mode==='cloud'&&['sessions','runs'].includes(path[0])&&this.container)await this.container.ensureRecovered()
       const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } })
       if (request.method !== 'GET' && request.headers.get('origin') && request.headers.get('origin') !== url.origin) throw new HarnessError(403, 'ORIGIN_DENIED', 'Cross-origin mutation denied')
       const body = async () => {
@@ -104,6 +105,7 @@ export class Runtime {
       if (path[0] === 'sessions' && path.length >= 2) {
         const session = this.session(path[1], principal)
         if (path.length === 3 && path[2] === 'files') {
+          if(this.options.mode==='cloud'&&!this.container)throw new HarnessError(503,'ISOLATION_UNAVAILABLE','Cloud file access requires runner recovery')
           if (this.profile(session.profileId, principal, session.app).policy !== 'workspace') throw new HarnessError(403, 'POLICY_DENIED', 'File synchronization requires a workspace profile')
           if (this.store.all<StoredRun>('run').some(r => r.status === 'running' && this.store.get<StoredSession>('session', r.sessionId)?.workspace === session.workspace)) throw new HarnessError(409, 'WORKSPACE_BUSY', 'Wait for workspace runs to finish before synchronizing')
           if (this.synchronizing.has(session.workspace)) throw new HarnessError(409, 'WORKSPACE_BUSY', 'Workspace synchronization is in progress')
@@ -203,5 +205,5 @@ export class Runtime {
       await rm(imageDir, { recursive: true, force: true }).catch(() => {})
     }
   }
-  async close() { for (const active of this.active.values()) active.controller.abort(); await Promise.all([...this.active.values()].map(a => a.done)); this.store.close() }
+  async close() { for (const active of this.active.values()) active.controller.abort(); await Promise.all([...this.active.values()].map(a => a.done)); this.store.close(); this.container?.close() }
 }

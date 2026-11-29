@@ -35,6 +35,7 @@ test.skipIf(!process.env.TEST_RUNNER_IMAGE)('real container isolates host files,
  const dir=await directory(),workspace=join(dir,'workspace');await mkdir(workspace);const host=join(dir,'host-secret'),other=join(dir,'other-user');await writeFile(host,'secret');await writeFile(other,'other');await symlink(host,join(workspace,'escape'))
  const hostServer=Bun.serve({port:0,hostname:'127.0.0.1',fetch:()=>new Response('host')});cleanup.unshift(async()=>{await hostServer.stop(true)})
  const p=profile(workspace),executor=new ContainerExecutor(dir,{image:process.env.TEST_RUNNER_IMAGE!}),controller=new AbortController()
+ cleanup.unshift(async()=>executor.close())
  const input={profile:p,session:{id:crypto.randomUUID(),workspace,subject:'alice',app:'fastfigure' as const,projectId:'p',profileId:p.id,title:'test',createdAt:'',updatedAt:''},content:JSON.stringify({host,other,port:hostServer.port,secret:p.env.OPENAI_API_KEY}),images:[],skills:[],task:'text' as const,signal:controller.signal,emit:()=>{},bind:()=>{},approval:()=>{},artifact:()=>{}}
  const result=JSON.parse(await executor.execute(input));expect(result).toEqual({host:false,other:false,symlink:false,root:false,workspace:false,network:false,home:'/home/runner',key:'harness-proxy',secretEnvironment:false,models:['fixed-model']})
  const pending=executor.execute({...input,content:'wait'});void pending.catch(()=>{});await Bun.sleep(1500);controller.abort();await expect(pending).rejects.toThrow()
@@ -52,6 +53,7 @@ for(const policy of ['review','workspace'] as const)test.skipIf(!process.env.TES
   return new Response(events.map(e=>`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''),{headers:{'content-type':'text/event-stream'}})
  }) as typeof fetch
  const executor=new ContainerExecutor(dir,{image:process.env.TEST_NATIVE_RUNNER_IMAGE!},modelFetch),p={...profile(workspace),model:'gpt-5.4',policy}
+ cleanup.unshift(async()=>executor.close())
  const result=await executor.execute({profile:p,session:{id:crypto.randomUUID(),workspace,subject:'alice',app:'fastfigure',projectId:'p',profileId:p.id,title:'native',createdAt:'',updatedAt:''},content:'Say isolated success. Do not use any tools.',images:[],skills:[],task:'text',signal:AbortSignal.timeout(20_000),emit:()=>{},bind:()=>{},approval:()=>{},artifact:()=>{}})
  expect(result).toBe('isolated success');expect(calls).toBe(1)
 },30_000)
@@ -64,6 +66,7 @@ test.skipIf(!process.env.TEST_NATIVE_RUNNER_IMAGE)('real Claude CLI completes th
   return new Response(events.map(e=>`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''),{headers:{'content-type':'text/event-stream'}})
  }) as typeof fetch
  const executor=new ContainerExecutor(dir,{image:process.env.TEST_NATIVE_RUNNER_IMAGE!},modelFetch),p={...profile(workspace),provider:'claude' as const,model:'claude-sonnet-4-6',env:{ANTHROPIC_API_KEY:'private-provider-key'}}
+ cleanup.unshift(async()=>executor.close())
  const result=await executor.execute({profile:p,session:{id:crypto.randomUUID(),workspace,subject:'alice',app:'fastfigure',projectId:'p',profileId:p.id,title:'native',createdAt:'',updatedAt:''},content:'Say isolated success. Do not use any tools.',images:[],skills:[],task:'text',signal:AbortSignal.timeout(20_000),emit:()=>{},bind:()=>{},approval:()=>{},artifact:()=>{}})
  expect(result).toBe('isolated success');expect(calls).toBeGreaterThanOrEqual(1)
 },30_000)
@@ -75,3 +78,23 @@ test('management credentials can inspect isolation but cannot create or list use
  expect((await call('configuration/profiles')).status).toBe(200)
  expect((await call('sessions')).status).toBe(403);expect((await call('sessions','POST')).status).toBe(403)
 })
+
+test.skipIf(!process.env.TEST_RUNNER_IMAGE)('exclusive runtime lease prevents concurrent owners and recovers only its own orphan containers',async()=>{
+ const dir=await directory(),image=process.env.TEST_RUNNER_IMAGE!,first=new ContainerExecutor(dir,{image})
+ expect(()=>new ContainerExecutor(dir,{image})).toThrow('already owns')
+ const engine=async(args:string[])=>{const child=Bun.spawn(['docker',...args],{stdout:'pipe',stderr:'pipe'});const text=await new Response(child.stdout).text();expect(await child.exited).toBe(0);return text.trim()}
+ const mine=await engine(['create','--label',`io.fastrd.harness.owner=${first.owner}`,image]),other=await engine(['create','--label','io.fastrd.harness.owner=another-runtime',image]);first.close()
+ cleanup.unshift(async()=>{await engine(['rm','--force',other])})
+ const restarted=new ContainerExecutor(dir,{image});cleanup.unshift(async()=>restarted.close());await restarted.ensureRecovered()
+ const names=await engine(['ps','--all','--quiet','--no-trunc']);expect(names).not.toContain(mine);expect(names).toContain(other)
+ // Subsequent requests must not reap live containers belonging to this same runtime.
+ const live=await engine(['create','--label',`io.fastrd.harness.owner=${restarted.owner}`,image]);cleanup.unshift(async()=>{await engine(['rm','--force',live])});await restarted.ensureRecovered();expect(await engine(['ps','--all','--quiet','--no-trunc'])).toContain(live)
+},30_000)
+
+test.skipIf(!process.env.TEST_RUNNER_IMAGE)('OS releases the runtime lease after an abrupt process death',async()=>{
+ const dir=await directory(),image=process.env.TEST_RUNNER_IMAGE!
+ const child=Bun.spawn([process.execPath,'--eval',`import {ContainerExecutor} from ${JSON.stringify(new URL('../src/isolation.ts',import.meta.url).pathname)};new ContainerExecutor(${JSON.stringify(dir)},{image:${JSON.stringify(image)}});console.log('leased');setInterval(()=>{},1000)`],{stdout:'pipe',stderr:'pipe'})
+ const reader=child.stdout.getReader(),timer=setTimeout(()=>child.kill('SIGKILL'),5000)
+ try{const result=await reader.read();expect(new TextDecoder().decode(result.value)).toContain('leased');expect(()=>new ContainerExecutor(dir,{image})).toThrow('already owns')}finally{clearTimeout(timer);reader.releaseLock();child.kill('SIGKILL');await child.exited}
+ const recovered=new ContainerExecutor(dir,{image});await recovered.ensureRecovered();recovered.close()
+},10_000)
