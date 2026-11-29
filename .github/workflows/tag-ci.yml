@@ -21,7 +21,7 @@ jobs:
       - name: Build and verify isolated CLI runner
         id: image
         run: |
-          docker build -t fastharness-runner:release deploy/runner
+          docker build -t fastharness-runner:release -t fastharness-runner:verification deploy/runner
           docker build -t fastharness-runner-fixture:release packages/runtime/tests/fixtures
           runner=$(docker image inspect fastharness-runner:release --format '{{.Id}}')
           fixture=$(docker image inspect fastharness-runner-fixture:release --format '{{.Id}}')
