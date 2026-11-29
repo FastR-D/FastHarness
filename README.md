@@ -35,3 +35,5 @@ profile 管理模型、提供商、技能版本、根目录、应用范围、准
 管理员完整配置通过 `/api/harness/v1/configuration/profiles` 读取与更新，读取不返回 env，仅返回 hasSecrets；更新必须携带 expectedVersion。公共 profiles discovery 不返回配置目录、用户 ACL 或密钥。
 
 云端任务现在强制使用固定镜像的隔离容器和容器外模型代理；未配置时返回 `ISOLATION_UNAVAILABLE`，不回退主机执行。见 [云端隔离配置、验证与剩余上线条件](docs/cloud-isolation.md)。当前仍未通过公共多租户上线验收，已验证独占运行锁与崩溃后的遗留容器回收；剩余包括持久目录总配额、真实提供商链路和目标主机验收。
+
+云端发布使用 `v*-deploy.*` 标签：CI 验证 Runtime 和真实容器边界，构建自包含 Bun 入口，并随发布包携带同次验证的固定镜像。FastDeploy 按镜像 ID 激活、执行 `/healthz` 检查并在失败时回滚。该标签不发布 npm transport。服务端固定 Bun 1.4.5；`FASTHARNESS_MAX_CONCURRENT_RUNS` 限制所有 profiles 的总并发。`FASTHARNESS_PROFILES` 仅初始化不存在的配置，重启不会覆盖管理员的后续修改。

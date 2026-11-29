@@ -8,7 +8,7 @@ import { execute, type Execute } from './providers.ts'
 import { authenticator, type CASConfig } from './auth.ts'
 import { snapshot, importFiles } from '../../files/src/index.ts'
 
-export interface RuntimeOptions { dataDir: string; token: string; mode: 'local' | 'cloud'; cas?: CASConfig; container?: ContainerConfiguration; execute?: Execute; authenticate?: (r: Request) => Promise<Principal> }
+export interface RuntimeOptions { dataDir: string; token: string; mode: 'local' | 'cloud'; maxConcurrentRuns?: number; cas?: CASConfig; container?: ContainerConfiguration; execute?: Execute; authenticate?: (r: Request) => Promise<Principal> }
 export class Runtime {
   private container?: ContainerExecutor
   readonly store: Store
@@ -17,6 +17,7 @@ export class Runtime {
   private active = new Map<string, { controller: AbortController; done: Promise<void>; approvals: Map<string, (decision: 'accept' | 'decline') => void> }>()
   constructor(readonly options: RuntimeOptions) {
     if (options.token.length < 32) throw new Error('Runtime token must contain at least 32 characters')
+    if (options.maxConcurrentRuns !== undefined && (!Number.isInteger(options.maxConcurrentRuns) || options.maxConcurrentRuns < 1 || options.maxConcurrentRuns > 32)) throw new Error('Runtime concurrency must be between 1 and 32')
     if(options.mode==='cloud'&&options.container)this.container=new ContainerExecutor(options.dataDir,options.container)
     this.store = new Store(join(options.dataDir, 'harness.sqlite'))
     this.authenticate = options.authenticate ?? authenticator(options)
@@ -52,6 +53,11 @@ export class Runtime {
   }
   async fetch(request: Request): Promise<Response> {
     try {
+      if (new URL(request.url).pathname === '/healthz' && request.method === 'GET') {
+        let ready = this.options.mode === 'local'
+        if (this.container) try { await this.container.ready(); ready = true } catch { /* Return no host diagnostics. */ }
+        return Response.json({ ok: ready }, { status: ready ? 200 : 503, headers: { 'Cache-Control': 'no-store' } })
+      }
       const principal = await this.authenticate(request)
       const url = new URL(request.url), path = url.pathname.replace(/^\/api\/harness\/v1/, '').split('/').filter(Boolean)
       if(this.options.mode==='cloud'&&principal.subject==='local'&&!['info','profiles','configuration'].includes(path[0]))throw new HarnessError(403,'USER_IDENTITY_REQUIRED','Management credentials cannot execute user tasks')
@@ -129,6 +135,7 @@ export class Runtime {
           }
           if (this.synchronizing.has(session.workspace)) throw new HarnessError(409, 'WORKSPACE_BUSY', 'Wait for workspace synchronization')
           const active = this.store.all<StoredRun>('run').filter(r => r.status === 'running')
+          if (active.length >= (this.options.maxConcurrentRuns ?? 32)) throw new HarnessError(429, 'RUN_LIMIT', 'Runtime concurrency limit reached')
           if (active.some(r => r.sessionId === session.id || p.policy === 'workspace' && this.store.get<StoredSession>('session', r.sessionId)?.workspace === session.workspace)) throw new HarnessError(409, 'SESSION_BUSY', 'A turn is already running in this workspace')
           if (active.filter(r => r.profile.id === p.id).length >= p.maxConcurrentRuns) throw new HarnessError(429, 'RUN_LIMIT', 'Profile concurrency limit reached')
           const run: StoredRun = { id: crypto.randomUUID(), sessionId: session.id, requestId: input.requestId, fingerprint, content: input.content, output: '', status: 'running', profile: publicProfile(p), createdAt: new Date().toISOString() }

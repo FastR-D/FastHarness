@@ -1,4 +1,6 @@
 import { mkdir, cp } from 'node:fs/promises'
+const runtime = await Bun.build({ entrypoints: ['packages/runtime/src/main.ts'], outdir: 'dist', naming: 'runtime.js', target: 'bun' })
+if (!runtime.success) throw new AggregateError(runtime.logs)
 const output = await Bun.build({ entrypoints: ['packages/client/src/index.ts'], outdir: 'packages/client/dist', target: 'browser', minify: false })
 if (!output.success) throw new AggregateError(output.logs)
 const node = await Bun.build({ entrypoints: ['packages/client/src/node.ts'], outdir: 'packages/client/dist', target: 'node' })

@@ -1,0 +1,73 @@
+name: Validate and deploy cloud runtime
+on:
+  push:
+    tags: ['v*-deploy.*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      runner-image: ${{ steps.image.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck && bun run test && bun run build
+      - name: Build and verify isolated CLI runner
+        id: image
+        run: |
+          docker build -t fastharness-runner:release deploy/runner
+          docker build -t fastharness-runner-fixture:release packages/runtime/tests/fixtures
+          runner=$(docker image inspect fastharness-runner:release --format '{{.Id}}')
+          fixture=$(docker image inspect fastharness-runner-fixture:release --format '{{.Id}}')
+          TEST_RUNNER_IMAGE="$fixture" TEST_NATIVE_RUNNER_IMAGE="$runner" bun test packages/runtime/tests/isolation.test.ts
+          docker save fastharness-runner:release -o runner-image.tar
+          echo "id=$runner" >> "$GITHUB_OUTPUT"
+      - name: Checkout fixed FastDeploy packager
+        uses: actions/checkout@v4
+        with:
+          repository: FastR-D/FastDeploy
+          ref: 76dbc03270339f5bef3a453164199d4f0008d08d
+          path: .fastdeploy-tools
+          persist-credentials: false
+      - run: python3 .fastdeploy-tools/scripts/package.py fastharness --output "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ github.sha }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 7
+  deploy:
+    needs: validate
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      actions: read
+    uses: FastR-D/FastDeploy/.github/workflows/deploy.yml@76dbc03270339f5bef3a453164199d4f0008d08d
+    with:
+      app: fastharness
+      artifact-name: release-${{ github.sha }}
+      runtime-env: |
+        FASTHARNESS_MODE=cloud
+        FASTHARNESS_HOST=127.0.0.1
+        FASTHARNESS_PORT=4781
+        FASTHARNESS_DATA=/home/dev/fastharness-shared/data
+        FASTHARNESS_MAX_CONCURRENT_RUNS=1
+        FASTHARNESS_PROFILES=/home/dev/fastharness-shared/profiles.json
+        FASTHARNESS_DOCKER_SOCKET=/var/run/docker.sock
+        FASTHARNESS_RUNNER_IMAGE=${{ needs.validate.outputs.runner-image }}
+        FASTCAS_ISSUER=https://cas.fastrd.io
+        FASTCAS_CLIENT_ID=fastharness
+        FASTCAS_CLIENT_IDS=fastharness,fastppt,fastwrite,fastfigure
+    secrets:
+      SSH_HOST: ${{ secrets.CLOUD_SSH_HOST }}
+      SSH_PORT: ${{ secrets.CLOUD_SSH_PORT }}
+      SSH_USER: ${{ secrets.CLOUD_SSH_USER }}
+      SSH_PRIVATE_KEY: ${{ secrets.CLOUD_SSH_PRIVATE_KEY }}
+      SSH_KNOWN_HOSTS: ${{ secrets.CLOUD_SSH_KNOWN_HOSTS }}
+      runtime-secrets: ${{ secrets.FASTHARNESS_RUNTIME_SECRETS }}

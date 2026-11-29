@@ -9,10 +9,10 @@ import { snapshot, importFiles, hash } from '../../files/src/index.ts'
 
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => { for (const dispose of cleanup.splice(0)) await dispose() })
-async function setup(execute: Execute = async input => { input.emit('assistant.delta', { text: '你好' }); return '你好' }) {
+async function setup(execute: Execute = async input => { input.emit('assistant.delta', { text: '你好' }); return '你好' }, maxConcurrentRuns?: number) {
   const dir = await mkdtemp(join(tmpdir(), 'fastharness-test-'))
   const token = 'a'.repeat(40)
-  const runtime = new Runtime({ dataDir: dir, token, mode: 'local', execute, authenticate: async request => ({ subject: request.headers.get('authorization')?.slice(7) ?? 'alice', admin: request.headers.get('authorization') === 'Bearer admin', local: request.headers.get('authorization') === 'Bearer admin' }) })
+  const runtime = new Runtime({ dataDir: dir, token, mode: 'local', execute, maxConcurrentRuns, authenticate: async request => ({ subject: request.headers.get('authorization')?.slice(7) ?? 'alice', admin: request.headers.get('authorization') === 'Bearer admin', local: request.headers.get('authorization') === 'Bearer admin' }) })
   await runtime.saveProfile({ id: 'codex', name: 'Test', provider: 'codex', model: 'fixture', policy: 'review', workspaceRoot: join(dir, 'workspace'), apps: ['fastharness','fastppt','fastwrite','fastfigure'], subjects: ['alice','bob'], env: { API_KEY: 'not-a-real-provider-secret' } })
   const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: request => runtime.fetch(request) })
   cleanup.push(async () => { await server.stop(true); await runtime.close(); await rm(dir, { recursive: true, force: true }) })
@@ -117,4 +117,30 @@ test('admin configuration round trip preserves ACLs and secrets without exposing
   expect(publicProfiles[0].workspaceRoot).toBeUndefined()
   expect(publicProfiles[0].subjects).toBeUndefined()
   expect(JSON.stringify(publicProfiles)).not.toContain('not-a-real-provider-secret')
+})
+
+
+test('global concurrency bounds different profiles and releases capacity after cancellation', async () => {
+  const {runtime, client, session, dir} = await setup(async input => {
+    await new Promise<void>(resolve => input.signal.addEventListener('abort', () => resolve(), { once: true }))
+    input.signal.throwIfAborted(); return ''
+  }, 1)
+  await runtime.saveProfile({id:'other',name:'Other',provider:'codex',model:'fixture',policy:'review',workspaceRoot:join(dir,'other'),apps:['fastfigure'],subjects:['alice']})
+  const second = await client().createSession({app:'fastfigure',projectId:'figure',profileId:'other'})
+  const first = await client().start(session.id,{content:'hold'})
+  await expect(client().start(second.id,{content:'hold'})).rejects.toMatchObject({code:'RUN_LIMIT',status:429})
+  await client().cancel(first.id)
+  const next = await client().start(second.id,{content:'hold'})
+  expect(next.status).toBe('running')
+  await client().cancel(next.id)
+})
+
+test('health check is anonymous, contains no identity and fails without cloud isolation', async () => {
+  const dir = await mkdtemp(join(tmpdir(),'fastharness-health-'))
+  const runtime = new Runtime({dataDir:dir, token:'x'.repeat(40), mode:'cloud'})
+  try {
+    const response=await runtime.fetch(new Request('http://127.0.0.1/healthz'))
+    expect(response.status).toBe(503); expect(await response.json()).toEqual({ok:false})
+    expect((await runtime.fetch(new Request('http://127.0.0.1/api/harness/v1/profiles'))).status).toBe(401)
+  } finally {await runtime.close();await rm(dir,{recursive:true,force:true})}
 })
