@@ -67,3 +67,11 @@ test.skipIf(!process.env.TEST_NATIVE_RUNNER_IMAGE)('real Claude CLI completes th
  const result=await executor.execute({profile:p,session:{id:crypto.randomUUID(),workspace,subject:'alice',app:'fastfigure',projectId:'p',profileId:p.id,title:'native',createdAt:'',updatedAt:''},content:'Say isolated success. Do not use any tools.',images:[],skills:[],task:'text',signal:AbortSignal.timeout(20_000),emit:()=>{},bind:()=>{},approval:()=>{},artifact:()=>{}})
  expect(result).toBe('isolated success');expect(calls).toBeGreaterThanOrEqual(1)
 },30_000)
+
+test('management credentials can inspect isolation but cannot create or list user sessions',async()=>{
+ const dir=await directory(),token='m'.repeat(40),runtime=new Runtime({dataDir:dir,token,mode:'cloud'});cleanup.unshift(()=>runtime.close())
+ const call=(path:string,method='GET')=>runtime.fetch(new Request('http://local/api/harness/v1/'+path,{method,headers:{authorization:`Bearer ${token}`}}))
+ const info=await call('info');expect(info.status).toBe(200);expect(await info.json()).toMatchObject({execution:{available:false,isolation:'unavailable'}})
+ expect((await call('configuration/profiles')).status).toBe(200)
+ expect((await call('sessions')).status).toBe(403);expect((await call('sessions','POST')).status).toBe(403)
+})
