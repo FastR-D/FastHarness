@@ -1,3 +1,10 @@
 node_modules/
 dist/
 artifacts/
+
+.fastharness/
+.env
+.env.*
+!.env.example
+
+/.types/

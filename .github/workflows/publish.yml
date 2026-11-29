@@ -13,6 +13,7 @@ concurrency:
 
 jobs:
   publish:
+    if: ${{ !contains(github.ref_name, '-deploy.') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -36,13 +37,13 @@ jobs:
           npm --version
           node -e "const v=require('child_process').execSync('npm --version',{encoding:'utf8'}).trim().split('.').map(Number); if(v[0]<11 || (v[0]===11 && (v[1]<5 || (v[1]===5 && v[2]<1)))) throw new Error('npm >=11.5.1 required')"
           node scripts/release.mjs --check-source
-      - run: npm ci --registry=https://registry.npmjs.org
-      - run: npm test
-      - run: mkdir -p artifacts && npm pack --pack-destination artifacts
+      - run: npm --prefix . --workspaces=false ci --registry=https://registry.npmjs.org
+      - run: npm --prefix . --workspaces=false test
+      - run: mkdir -p artifacts && npm --prefix . --workspaces=false pack --pack-destination artifacts
       - name: Verify final archive in an external consumer
-        run: npm exec --offline --call "node scripts/verify.mjs"
+        run: npm --prefix . --workspaces=false exec --offline --call "node scripts/verify.mjs"
       - name: Publish original archive using OIDC
-        run: npm run publish:tag
+        run: npm --prefix . --workspaces=false run publish:tag
       - uses: actions/upload-artifact@v4
         if: always()
         with:
