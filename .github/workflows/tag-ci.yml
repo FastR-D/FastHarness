@@ -27,7 +27,9 @@ jobs:
           fixture=$(docker image inspect fastharness-runner-fixture:release --format '{{.Id}}')
           TEST_RUNNER_IMAGE="$fixture" TEST_NATIVE_RUNNER_IMAGE="$runner" bun test packages/runtime/tests/isolation.test.ts
           docker save fastharness-runner:release -o runner-image.tar
-          echo "id=$runner" >> "$GITHUB_OUTPUT"
+          python3 -m unittest discover -s scripts -p '*_test.py'
+          immutable=$(python3 scripts/runner_image_id.py runner-image.tar "$runner")
+          echo "id=$immutable" >> "$GITHUB_OUTPUT"
       - name: Checkout fixed FastDeploy packager
         uses: actions/checkout@v4
         with:
