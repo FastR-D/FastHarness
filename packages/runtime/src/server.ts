@@ -1,3 +1,4 @@
+import {ContainerExecutor,type ContainerConfiguration} from './isolation.ts'
 import { mkdir, realpath, writeFile, rm } from 'node:fs/promises'
 import { resolve, relative, join, isAbsolute } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -7,14 +8,16 @@ import { execute, type Execute } from './providers.ts'
 import { authenticator, type CASConfig } from './auth.ts'
 import { snapshot, importFiles } from '../../files/src/index.ts'
 
-export interface RuntimeOptions { dataDir: string; token: string; mode: 'local' | 'cloud'; cas?: CASConfig; execute?: Execute; authenticate?: (r: Request) => Promise<Principal> }
+export interface RuntimeOptions { dataDir: string; token: string; mode: 'local' | 'cloud'; cas?: CASConfig; container?: ContainerConfiguration; execute?: Execute; authenticate?: (r: Request) => Promise<Principal> }
 export class Runtime {
+  private container?: ContainerExecutor
   readonly store: Store
   private authenticate: (r: Request) => Promise<Principal>
   private synchronizing = new Set<string>()
   private active = new Map<string, { controller: AbortController; done: Promise<void>; approvals: Map<string, (decision: 'accept' | 'decline') => void> }>()
   constructor(readonly options: RuntimeOptions) {
     if (options.token.length < 32) throw new Error('Runtime token must contain at least 32 characters')
+    if(options.mode==='cloud'&&options.container)this.container=new ContainerExecutor(options.dataDir,options.container)
     this.store = new Store(join(options.dataDir, 'harness.sqlite'))
     this.authenticate = options.authenticate ?? authenticator(options)
   }
@@ -51,6 +54,7 @@ export class Runtime {
     try {
       const principal = await this.authenticate(request)
       const url = new URL(request.url), path = url.pathname.replace(/^\/api\/harness\/v1/, '').split('/').filter(Boolean)
+      if(this.options.mode==='cloud'&&principal.subject==='local'&&!['info','profiles','configuration'].includes(path[0]))throw new HarnessError(403,'USER_IDENTITY_REQUIRED','Management credentials cannot execute user tasks')
       const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } })
       if (request.method !== 'GET' && request.headers.get('origin') && request.headers.get('origin') !== url.origin) throw new HarnessError(403, 'ORIGIN_DENIED', 'Cross-origin mutation denied')
       const body = async () => {
@@ -60,7 +64,11 @@ export class Runtime {
         for (;;) { const { done, value } = await reader.read(); if (done) break; size += value.length; if (size > 24_000_000) { await reader.cancel(); throw new HarnessError(413, 'BODY_TOO_LARGE', 'Request exceeds 24 MB') }; chunks.push(value) }
         try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { throw new HarnessError(400, 'INVALID_JSON', 'Invalid JSON') }
       }
-      if (path.join('/') === 'info' && request.method === 'GET') return json({ protocolVersion: VERSION, mode: this.options.mode, subject: principal.subject })
+      if (path.join('/') === 'info' && request.method === 'GET') {
+        let available=this.options.mode==='local'
+        if(this.container)try{await this.container.ready();available=true}catch{/* Missing engine/image is reported without host details. */}
+        return json({protocolVersion:VERSION,mode:this.options.mode,subject:principal.subject,execution:{available,isolation:this.options.mode==='local'?'local':this.container?'container':'unavailable'}})
+      }
       if (path.join('/') === 'configuration/profiles') {
         if (!principal.admin) throw new HarnessError(403, 'ADMIN_REQUIRED', 'Profile configuration requires administrator access')
         if (request.method === 'GET') return json(this.store.profiles().map(({ env, ...profile }) => ({ ...profile, hasSecrets: Object.keys(env).length > 0 })))
@@ -108,6 +116,7 @@ export class Runtime {
         if (path.length === 2 && request.method === 'GET') return json({ session: this.publicSession(session), runs: this.store.all<StoredRun>('run').filter(r => r.sessionId === session.id).map(r => this.publicRun(r)).reverse() })
         if (path.length === 3 && path[2] === 'runs' && request.method === 'POST') {
           const input = StartRun.parse(await body()), p = this.profile(session.profileId, principal, session.app)
+          if(this.options.mode==='cloud'){if(!this.container)throw new HarnessError(503,'ISOLATION_UNAVAILABLE','Cloud execution requires a configured isolated runner');this.container.validate(p);await this.container.ready()}
           if (input.skills.some(id => !p.skills[id]) || input.skills.length && p.provider !== 'codex') throw new HarnessError(400, 'SKILL_UNAVAILABLE', 'Requested skill is not registered on this environment')
           if (input.task === 'image' && !publicProfile(p).capabilities.imageGeneration) throw new HarnessError(400, 'CAPABILITY_UNSUPPORTED', 'This profile does not support image generation')
           const fingerprint = createHash('sha256').update(JSON.stringify(input)).digest('hex')
@@ -174,7 +183,7 @@ export class Runtime {
         if (bytes.length > 10_000_000 || bytes.length === 0) throw new Error('Image exceeds size limit')
         const path = join(imageDir, String(i)); await writeFile(path, bytes, { mode: 0o600 }); images.push({ ...image, path: resolve(path) })
       }
-      const output = await (this.options.execute ?? execute)({ task: input.task, artifact: data => { const id = crypto.randomUUID(); this.store.put('artifact', { id, runId: run.id, data } as any); this.store.event(run, 'artifact.created', { artifactId: id, mediaType: data.mediaType }) }, session, profile, content: input.content, images, skills: input.skills, signal: controller.signal,
+      const output = await (this.options.mode==='cloud' ? this.container!.execute : this.options.execute ?? execute)({ task: input.task, artifact: data => { const id = crypto.randomUUID(); this.store.put('artifact', { id, runId: run.id, data } as any); this.store.event(run, 'artifact.created', { artifactId: id, mediaType: data.mediaType }) }, session, profile, content: input.content, images, skills: input.skills, signal: controller.signal,
         bind: providerId => { session.providerId = providerId; this.store.put('session', session) },
         emit: (type, data) => {
           if (controller.signal.aborted) return

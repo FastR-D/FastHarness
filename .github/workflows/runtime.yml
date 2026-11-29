@@ -21,3 +21,21 @@ jobs:
       - name: Verify the distributable SDK
         working-directory: packages/client
         run: bun pm pack --dry-run
+
+  isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.0'
+      - run: bun install --frozen-lockfile
+      - name: Build pinned CLI runner and isolation fixture
+        run: |
+          docker build -t fastharness-runner:verification deploy/runner
+          docker run --rm --network none --entrypoint codex fastharness-runner:verification --version
+          docker run --rm --network none --entrypoint claude fastharness-runner:verification --version
+          docker build -t fastharness-runner-fixture:verification packages/runtime/tests/fixtures
+      - name: Verify actual process, filesystem, network and credential boundaries
+        run: TEST_RUNNER_IMAGE=$(docker image inspect fastharness-runner-fixture:verification --format '{{.Id}}') TEST_NATIVE_RUNNER_IMAGE=$(docker image inspect fastharness-runner:verification --format '{{.Id}}') bun test packages/runtime/tests/isolation.test.ts

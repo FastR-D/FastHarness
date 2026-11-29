@@ -1,10 +1,12 @@
 import { readFile, realpath, stat } from 'node:fs/promises'
-import { relative } from 'node:path'
+import { relative, join, isAbsolute } from 'node:path'
 import { JsonlRpcClient, type RpcMessage } from '../../transport/src/index.ts'
 import type { ProfileConfig, HarnessEvent } from '@fastrd/harness-protocol'
 import type { StoredSession } from './store.ts'
 
 export interface ProviderInput {
+  isolated?: boolean; hostWorkspace?: string;
+  launch?: (command: string, args: string[]) => {command: string; args: string[]; env: Record<string,string>; cwd: string};
   task: 'text' | 'image';
   artifact: (data: Record<string, unknown>) => void
   session: StoredSession; profile: ProfileConfig; content: string; images: { path: string; mediaType: string; base64: string }[]; skills: string[]; signal: AbortSignal
@@ -24,9 +26,10 @@ export const execute: Execute = input => input.profile.provider === 'codex' ? co
 async function codex(input: ProviderInput): Promise<string> {
   const { profile: p, session: s } = input
   const restrictions = ['features.multi_agent=false', 'features.apps=false', 'features.plugins=false', 'features.hooks=false', 'web_search="disabled"', 'mcp_servers={}']
+  if(input.isolated)restrictions.push('model_provider="harness"','model_providers.harness={name="Harness",base_url="http://127.0.0.1:4387/v1",env_key="OPENAI_API_KEY",wire_api="responses",supports_websockets=false}')
   if (input.task === 'image') restrictions.push('features.image_generation=true')
   if (p.policy === 'review' || input.task === 'image') restrictions.push('features.shell_tool=false', 'features.unified_exec=false')
-  const rpc = new JsonlRpcClient({ commandFactory: () => ({ command: p.command ?? 'codex', args: [...p.args, 'app-server', ...restrictions.flatMap(x => ['-c', x])], cwd: s.workspace, env: environment(p) }), maxRecordBytes: 16_000_000, maxStderrLines: 0, stopTimeoutMs: 1000 })
+  const rpc = new JsonlRpcClient({ commandFactory: () => input.launch ? input.launch('codex', [...p.args, 'app-server', ...restrictions.flatMap(x => ['-c', x])]) : ({ command: p.command ?? 'codex', args: [...p.args, 'app-server', ...restrictions.flatMap(x => ['-c', x])], cwd: s.workspace, env: environment(p) }), maxRecordBytes: 16_000_000, maxStderrLines: 0, stopTimeoutMs: 1000 })
   let threadId = '', turnId = '', output = '', settled = false, imageCalls = 0
   let imageResult: Promise<void> | undefined
   const captureImage = async (item: Record<string, any>) => {
@@ -34,7 +37,9 @@ async function codex(input: ProviderInput): Promise<string> {
     let bytes: Buffer
     if (typeof item.result === 'string' && /^(?:data:image\/(?:png|jpeg|webp);base64,)?[A-Za-z0-9+/]+={0,2}$/.test(item.result)) bytes = Buffer.from(item.result.replace(/^data:image\/[^;]+;base64,/, ''), 'base64')
     else if (typeof item.savedPath === 'string') {
-      const path = await realpath(item.savedPath), rel = relative(s.workspace, path)
+      const providerRel = relative(s.workspace,item.savedPath)
+      if(providerRel.startsWith('..')||isAbsolute(providerRel))throw new Error('Generated image is outside the workspace')
+      const path = await realpath(input.hostWorkspace ? join(input.hostWorkspace,providerRel) : item.savedPath), rel = relative(input.hostWorkspace??s.workspace, path)
       if (rel.startsWith('..') || !rel || (await stat(path)).size > 12_000_000) throw new Error('Generated image path is outside this workspace')
       bytes = await readFile(path)
     } else throw new Error('Provider did not return image bytes')
@@ -92,14 +97,14 @@ async function codex(input: ProviderInput): Promise<string> {
     await rpc.request('initialize', { clientInfo: { name: 'fastharness', version: '1.0.0' } }); rpc.notify('initialized')
     const thread = object(await rpc.request(s.providerId ? 'thread/resume' : 'thread/start', {
       ...(s.providerId ? { threadId: s.providerId } : {}), cwd: s.workspace, model: p.model,
-      approvalPolicy: p.policy === 'review' ? 'never' : 'on-request', sandbox: p.policy === 'review' && input.task !== 'image' ? 'read-only' : 'workspace-write',
+      approvalPolicy: p.policy === 'review' ? 'never' : 'on-request', sandbox: input.isolated ? 'danger-full-access' : p.policy === 'review' && input.task !== 'image' ? 'read-only' : 'workspace-write',
     }))
     threadId = object(thread.thread).id
     if (!threadId) throw new Error('Codex did not return a thread ID')
     input.bind(threadId); input.signal.throwIfAborted()
     const turn = object(await rpc.request('turn/start', { threadId, model: p.model, cwd: s.workspace,
       approvalPolicy: p.policy === 'review' ? 'never' : 'on-request',
-      sandboxPolicy: p.policy === 'review' && input.task !== 'image' ? { type: 'readOnly', networkAccess: false } : { type: 'workspaceWrite', writableRoots: [s.workspace], networkAccess: false, excludeSlashTmp: true, excludeTmpdirEnvVar: true },
+      sandboxPolicy: input.isolated ? {type:'externalSandbox',networkAccess:'restricted'} : p.policy === 'review' && input.task !== 'image' ? { type: 'readOnly', networkAccess: false } : { type: 'workspaceWrite', writableRoots: [s.workspace], networkAccess: false, excludeSlashTmp: true, excludeTmpdirEnvVar: true },
       input: [{ type: 'text', text: input.content, text_elements: [] }, ...input.images.map(image => ({ type: 'localImage', path: image.path })), ...input.skills.map(id => ({ type: 'skill', name: p.skills[id].name, path: p.skills[id].path }))],
     }))
     turnId = object(turn.turn).id
@@ -113,7 +118,9 @@ async function claude(input: ProviderInput): Promise<string> {
   const { profile: p, session: s } = input
   if (p.policy !== 'review' || input.skills.length) throw new Error('Claude supports review mode without native skills; use a Codex workspace profile for file tools')
   const id = s.providerId ?? crypto.randomUUID()
-  const child = Bun.spawn([p.command ?? 'claude', ...p.args, '--bare', '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--permission-mode', 'dontAsk', '--model', p.model, s.providerId ? '--resume' : '--session-id', id], { cwd: s.workspace, env: environment(p), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' })
+  const args = [...p.args, '--bare', '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--permission-mode', 'dontAsk', '--model', p.model, s.providerId ? '--resume' : '--session-id', id]
+  const launch=input.launch?.('claude',args)??{command:p.command??'claude',args,env:environment(p),cwd:s.workspace}
+  const child = Bun.spawn([launch.command,...launch.args], { ...launch, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' })
   let timer: ReturnType<typeof setTimeout> | undefined
   const abort = () => { child.kill('SIGTERM'); timer = setTimeout(() => child.kill('SIGKILL'), 1000) }
   input.signal.addEventListener('abort', abort, { once: true })

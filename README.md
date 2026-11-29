@@ -18,7 +18,7 @@ bun start
 
 使用 `deploy/runtime.env.example` 和 `deploy/fastharness.service` 启动 Runtime；只监听 loopback，由 AgentHost 对外转发。Runtime 必须配置 CAS issuer、允许的 OAuth client IDs、32 字符以上的管理 token。管理 token 只供 AgentHost 已认证管理员编辑 profile，不能作为云端用户身份运行任务。
 
-profile 管理模型、提供商、技能版本、根目录、应用范围、准确 CAS sub ACL、并发数和超时。密钥只存在服务端 profile env 中；普通 discovery 返回公开能力，管理读取也不返回 env。修改使用 expectedVersion，运行记录固化 profile 版本。Claude 当前仅支持 review，无命令执行、技能和写入能力；Codex workspace 支持受限写入和逐次审批。
+profile 管理模型、提供商、技能版本、根目录、应用范围、准确 CAS sub ACL、并发数和超时。真实密钥只存在服务端 profile env 与容器外模型代理中；普通 discovery 返回公开能力，管理读取也不返回 env。修改使用 expectedVersion，运行记录固化 profile 版本。Claude 当前仅支持 review，无命令执行、技能和写入能力；Codex workspace 支持受限写入和逐次审批。
 
 ## 协议与产品
 
@@ -34,4 +34,4 @@ profile 管理模型、提供商、技能版本、根目录、应用范围、准
 
 管理员完整配置通过 `/api/harness/v1/configuration/profiles` 读取与更新，读取不返回 env，仅返回 hasSecrets；更新必须携带 expectedVersion。公共 profiles discovery 不返回配置目录、用户 ACL 或密钥。
 
-部署状态：当前实现尚未通过公共多租户上线验收。提供商 CLI 的原生 workspace-write 不等于操作系统隔离；在工作目录、用户目录、进程与模型凭据隔离完成前，不向不受信任用户开放云端执行。
+云端任务现在强制使用固定镜像的隔离容器和容器外模型代理；未配置时返回 `ISOLATION_UNAVAILABLE`，不回退主机执行。见 [云端隔离配置、验证与剩余上线条件](docs/cloud-isolation.md)。当前仍未通过公共多租户上线验收，特别是持久目录总配额、崩溃回收和真实提供商链路。
