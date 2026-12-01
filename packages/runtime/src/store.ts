@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { Session, Run, HarnessEvent, ProfileConfig } from '@fastrd/harness-protocol'
 
-export interface StoredSession extends Session { subject: string; workspace: string; providerId?: string }
+export interface StoredSession extends Session { subject: string; workspace: string; providerId?: string; providerHistoryHome?: string }
 export interface StoredRun extends Run { fingerprint: string }
 export class Store {
   readonly db: Database

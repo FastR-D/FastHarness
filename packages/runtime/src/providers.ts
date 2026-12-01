@@ -4,6 +4,7 @@ import { JsonlRpcClient, type RpcMessage } from '../../transport/src/index.ts'
 import type { ProfileConfig, HarnessEvent } from '@fastrd/harness-protocol'
 import type { StoredSession } from './store.ts'
 import { mcpBearerToken, mcpServers, type CatalogCommand, type McpPlugin } from './mcp.ts'
+import { prepareProviderHistory } from './provider-history.ts'
 
 export interface ProviderInput {
   isolated?: boolean; hostWorkspace?: string;
@@ -13,6 +14,7 @@ export interface ProviderInput {
   session: StoredSession; profile: ProfileConfig; content: string; images: { path: string; mediaType: string; base64: string }[]; skills: string[]; signal: AbortSignal
   mcp?: McpPlugin[]
   catalogCommand?: CatalogCommand
+  historyHome?: string
   emit: (type: HarnessEvent['type'], data: Record<string, unknown>) => void
   bind: (id: string) => void
   approval: (id: string, answer: (decision: 'accept' | 'decline') => void) => void
@@ -37,6 +39,7 @@ export const execute: Execute = input => input.profile.provider === 'codex' ? co
 async function codex(input: ProviderInput): Promise<string> {
   const { profile: p, session: s } = input
   const plugins = input.mcp ?? []
+  const env = input.launch ? undefined : environment(p, plugins)
   const mcp = mcpServers(plugins, s.workspace, input.catalogCommand)
   const servers = mcp.map(server => {
     const options = 'url' in server
@@ -47,10 +50,14 @@ async function codex(input: ProviderInput): Promise<string> {
     return `${server.id}={${fields.join(',')}}`
   })
   const restrictions = ['features.multi_agent=false', 'features.apps=false', 'features.plugins=false', 'features.hooks=false', 'web_search="disabled"', `mcp_servers={${servers.join(',')}}`]
+  if (input.historyHome && env) {
+    await prepareProviderHistory(input.historyHome, p, env)
+    restrictions.push(`sqlite_home=${JSON.stringify(input.historyHome)}`)
+  }
   if(input.isolated)restrictions.push('model_provider="harness"','model_providers.harness={name="Harness",base_url="http://127.0.0.1:4387/v1",env_key="OPENAI_API_KEY",wire_api="responses",supports_websockets=false}')
   if (input.task === 'image') restrictions.push('features.image_generation=true')
   if (p.policy === 'review' || input.task === 'image') restrictions.push('features.shell_tool=false', 'features.unified_exec=false')
-  const rpc = new JsonlRpcClient({ commandFactory: () => input.launch ? input.launch('codex', [...p.args, 'app-server', ...restrictions.flatMap(x => ['-c', x])]) : ({ command: p.command ?? 'codex', args: [...p.args, 'app-server', ...restrictions.flatMap(x => ['-c', x])], cwd: s.workspace, env: environment(p, plugins) }), maxRecordBytes: 16_000_000, maxStderrLines: 0, stopTimeoutMs: 1000 })
+  const rpc = new JsonlRpcClient({ commandFactory: () => input.launch ? input.launch('codex', [...p.args, 'app-server', ...restrictions.flatMap(x => ['-c', x])]) : ({ command: p.command ?? 'codex', args: [...p.args, 'app-server', ...restrictions.flatMap(x => ['-c', x])], cwd: s.workspace, env }), maxRecordBytes: 16_000_000, maxStderrLines: 0, stopTimeoutMs: 1000 })
   let threadId = '', turnId = '', output = '', settled = false, imageCalls = 0
   let finalAnswer: string | undefined
   let imageResult: Promise<void> | undefined
@@ -168,12 +175,14 @@ async function claude(input: ProviderInput): Promise<string> {
   if (p.policy !== 'review' || input.skills.length) throw new Error('Claude supports review mode without native skills; use a Codex workspace profile for file tools')
   const id = s.providerId ?? crypto.randomUUID()
   const plugins = input.mcp ?? []
+  const env = input.launch ? undefined : environment(p, plugins)
+  const settings = input.historyHome && env ? await prepareProviderHistory(input.historyHome, p, env) : []
   const servers = Object.fromEntries(mcpServers(plugins, s.workspace, input.catalogCommand).map(server => [server.id, 'url' in server
     ? { type: 'http', url: server.url, ...(server.bearerTokenEnv ? { headers: { Authorization: 'Bearer ${' + server.bearerTokenEnv + '}' } } : {}) }
     : { type: 'stdio', command: server.command, args: server.args }]))
   const allowedTools = plugins.flatMap(plugin => (plugin.tools ?? ['*']).map(tool => `mcp__${plugin.id}__${tool}`))
-  const args = [...p.args, '--bare', '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', '', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: servers }), ...(allowedTools.length ? ['--allowedTools', ...allowedTools] : []), '--permission-mode', 'dontAsk', '--model', p.model, s.providerId ? '--resume' : '--session-id', id]
-  const launch=input.launch?.('claude',args)??{command:p.command??'claude',args,env:environment(p, plugins),cwd:s.workspace}
+  const args = [...p.args, ...settings, '--bare', '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', '', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: servers }), ...(allowedTools.length ? ['--allowedTools', ...allowedTools] : []), '--permission-mode', 'dontAsk', '--model', p.model, s.providerId ? '--resume' : '--session-id', id]
+  const launch=input.launch?.('claude',args)??{command:p.command??'claude',args,env,cwd:s.workspace}
   const child = Bun.spawn([launch.command,...launch.args], { ...launch, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' })
   let timer: ReturnType<typeof setTimeout> | undefined
   const abort = () => { child.kill('SIGTERM'); timer = setTimeout(() => child.kill('SIGKILL'), 1000) }

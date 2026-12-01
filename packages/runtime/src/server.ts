@@ -8,8 +8,9 @@ import { execute, type Execute } from './providers.ts'
 import { authenticator, type CASConfig } from './auth.ts'
 import { snapshot, importFiles } from '../../files/src/index.ts'
 import { matchesMcp, mcpBearerToken, type CatalogCommand, type McpPlugin } from './mcp.ts'
+import { providerHistoryHome } from './provider-history.ts'
 
-export interface RuntimeOptions { dataDir: string; token: string; mode: 'local' | 'cloud'; maxConcurrentRuns?: number; cas?: CASConfig; container?: ContainerConfiguration; mcpPlugins?: McpPlugin[]; catalogCommand?: CatalogCommand; execute?: Execute; authenticate?: (r: Request) => Promise<Principal> }
+export interface RuntimeOptions { dataDir: string; token: string; mode: 'local' | 'cloud'; maxConcurrentRuns?: number; cas?: CASConfig; container?: ContainerConfiguration; mcpPlugins?: McpPlugin[]; catalogCommand?: CatalogCommand; privateProviderHistory?: boolean; execute?: Execute; authenticate?: (r: Request) => Promise<Principal> }
 export class Runtime {
   private container?: ContainerExecutor
   readonly store: Store
@@ -38,7 +39,7 @@ export class Runtime {
     if (!run) throw new HarnessError(404, 'RUN_NOT_FOUND', 'Run not found')
     this.session(run.sessionId, principal); return run
   }
-  private publicSession(s: StoredSession) { const { subject, workspace, providerId, ...view } = s; return view }
+  private publicSession(s: StoredSession) { const { subject, workspace, providerId, providerHistoryHome, ...view } = s; return view }
   private publicRun(r: StoredRun): Run { const { fingerprint, ...view } = r; return view }
   private plugins(profile: ProfileConfig, session?: StoredSession) {
     return this.options.mode === 'local' ? (this.options.mcpPlugins ?? []).filter(plugin => matchesMcp(plugin, profile, session)) : []
@@ -190,6 +191,9 @@ export class Runtime {
     let timedOut = false
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, profile.timeoutMs)
     const mcp = input.task === 'text' ? this.plugins(profile, session) : []
+    const historyHome = this.options.mode === 'local'
+      ? session.providerHistoryHome ?? (!session.providerId && this.options.privateProviderHistory ? providerHistoryHome(this.options.dataDir, profile) : undefined)
+      : undefined
     const secrets = [...Object.values(profile.env), ...mcp.map(plugin => mcpBearerToken(plugin, profile))]
       .filter((value): value is string => Boolean(value && value.length >= 8))
     const redact = (text: string) => secrets.reduce((s, value) => s.replaceAll(value, '[REDACTED]'), text)
@@ -206,7 +210,12 @@ export class Runtime {
       const output = await (this.options.mode==='cloud' ? this.container!.execute : this.options.execute ?? execute)({ task: input.task, artifact: data => { const id = crypto.randomUUID(); this.store.put('artifact', { id, runId: run.id, data } as any); this.store.event(run, 'artifact.created', { artifactId: id, mediaType: data.mediaType }) }, session, profile, content: input.content, images, skills: input.skills, signal: controller.signal,
         mcp,
         catalogCommand: this.options.catalogCommand,
-        bind: providerId => { session.providerId = providerId; this.store.put('session', session) },
+        ...(historyHome ? { historyHome } : {}),
+        bind: providerId => {
+          session.providerId = providerId
+          if (historyHome) session.providerHistoryHome = historyHome
+          this.store.put('session', session)
+        },
         emit: (type, data) => {
           if (controller.signal.aborted) return
           const safe = safeData(data)

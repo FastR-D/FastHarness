@@ -35,6 +35,12 @@ bun run setup:local
 - FastPPT 使用带基础技能与主题技能的 Codex 工作区 profile。项目文件快照上传到运行目录，模型改动经冲突检查回写产品。
 - FastFigure 使用 Codex 或 Claude 审阅 profile。绘图参考和技能目录可通过 MCP 查找，图像草稿走独立的 Codex 图像任务。
 
+### 本机最近会话
+
+FastHarness 客户端默认将新会话保存在数据目录的 `providers/codex` 和 `providers/claude`。这些会话可以在原产品继续，默认的 Codex 和 Claude Code 最近列表使用各自平时的目录。设 `FASTHARNESS_HIDE_PROVIDER_HISTORY=false` 后重启可让后续新会话恢复使用常规目录。已绑定的会话继续使用原目录。
+
+Codex 的文件式登录可复用原凭据文件及其锁。使用系统钥匙串且没有凭据文件时，可在专用目录运行 `CODEX_HOME="$HOME/.fastharness/providers/codex" codex login`。Claude Code 已有的用户设置仍会传给 CLI。若账户需要在专用目录单独授权，可用 `CLAUDE_CONFIG_DIR="$HOME/.fastharness/providers/claude" claude auth login`。
+
 ### MCP 插件
 
 本机默认加载 `~/.fastharness/mcp.json`。也可用 `FASTHARNESS_MCP_CONFIG` 指定。每项声明 `id`、`apps`、`transport`、可选的 `profiles`、`projectId` 和 `tools`。运行时按应用、profile 和项目绑定插件，图像草稿任务不加载 MCP。目录读取只接受清单中的 ID。

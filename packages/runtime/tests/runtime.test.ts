@@ -21,6 +21,27 @@ async function setup(execute: Execute = async input => { input.emit('assistant.d
   const session = await client().createSession({ app: 'fastwrite', projectId: 'paper', profileId: 'codex' })
   return { runtime, client, session, server, dir }
 }
+test('provider history remains private for bound sessions after the preference changes', async () => {
+  const homes: (string | undefined)[] = []
+  const { client, runtime, session, dir } = await setup(async input => {
+    homes.push(input.historyHome)
+    input.bind(input.session.providerId ?? 'native-session')
+    return 'ok'
+  })
+  async function turn(sessionId: string) {
+    const run = await client().start(sessionId, { content: 'test' })
+    await Array.fromAsync(client().events(run.id))
+  }
+  await turn(session.id)
+  runtime.options.privateProviderHistory = true
+  const hidden = await client().createSession({ app: 'fastwrite', projectId: 'paper', profileId: 'codex' })
+  await turn(hidden.id)
+  await turn(session.id)
+  runtime.options.privateProviderHistory = false
+  await turn(hidden.id)
+  expect(homes).toEqual([undefined, join(dir, 'providers', 'codex'), undefined, join(dir, 'providers', 'codex')])
+  expect((await client().session(hidden.id)).session).not.toHaveProperty('providerHistoryHome')
+})
 test('MCP reaches only the configured app, profile, project and task', async () => {
   const plugin = { id: 'papers', transport: 'http', url: 'https://papers.example.test/mcp', apps: ['fastwrite'], profiles: ['codex'], projectId: 'paper', tools: ['search'] }
   const { client, runtime, session } = await setup(async input => JSON.stringify(input.mcp?.map(plugin => plugin.id)),
@@ -144,6 +165,7 @@ test('admin configuration round trip preserves ACLs and secrets without exposing
 
 test('global concurrency bounds different profiles and releases capacity after cancellation', async () => {
   const {runtime, client, session, dir} = await setup(async input => {
+    input.signal.throwIfAborted()
     await new Promise<void>(resolve => input.signal.addEventListener('abort', () => resolve(), { once: true }))
     input.signal.throwIfAborted(); return ''
   }, 1)

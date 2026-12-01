@@ -30,7 +30,10 @@ export async function startClient(assets: ClientAssets, catalogCommand?: Catalog
   const mcp = process.env.FASTHARNESS_MCP_CONFIG || await mcpFile.exists()
     ? McpConfiguration.parse(await mcpFile.json()).plugins
     : []
-  const runtime = new Runtime({ dataDir, mode: 'local', token, mcpPlugins: mcp, catalogCommand })
+  const runtime = new Runtime({
+    dataDir, mode: 'local', token, mcpPlugins: mcp, catalogCommand,
+    privateProviderHistory: process.env.FASTHARNESS_HIDE_PROVIDER_HISTORY !== 'false',
+  })
   if (process.env.FASTHARNESS_PROFILES) {
     for (const profile of await Bun.file(process.env.FASTHARNESS_PROFILES).json()) {
       if (!runtime.store.get('profile', profile.id)) await runtime.saveProfile(profile, 0)
