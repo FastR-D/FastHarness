@@ -14,7 +14,10 @@ bun run build
 bun start
 ```
 
-客户端默认监听 `127.0.0.1:4780`，启动时输出本地登录链接。数据默认位于 `~/.fastharness`；客户端 token 文件仅本机用户可读。先在客户端配置本地 profile，或填写 AgentHost `/api/harness/v1` URL、FastCAS issuer 与 public device client ID，然后完成设备授权。云端凭据仅保存在进程内存，过期后重新授权，不回退到本地环境。
+客户端默认监听 `127.0.0.1:4780`，启动时输出本地登录链接。数据默认位于 `~/.fastharness`；客户端 token 文件仅本机用户可读。客户端自动使用已有的本机执行配置。首次启动会探测本机已安装的 Codex 和 Claude，并按需建立工作台审阅配置。云端选择「通过 FastCAS 登录」并完成设备授权，即可获取 AgentHost 为账号分配的配置。支持续期的 FastCAS 会在安全中心登记本机安装。客户端将刷新凭据保存在 0600 的本机文件中，重启后恢复连接，并在访问令牌到期前自动续期。FastCAS 安全中心撤销安装后，本机需重新授权。旧版 FastCAS 暂只提供临时连接。
+
+在支持 AppIndicator 的 Linux 桌面上，使用 `/usr/bin/python3 scripts/install-linux-tray.py` 安装应用菜单入口和登录自启。运行 `/usr/bin/python3 apps/client/tray.py background` 可驻留当前桌面的托盘。托盘菜单可打开配置、退出托盘，或停止本机服务并退出。在支持的线上产品里选用「本机 FastHarness」即可自动连接。浏览器首次连接可能会要求允许站点访问本机。
+
 
 ### 三个产品共用本机桥接
 

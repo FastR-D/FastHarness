@@ -55,8 +55,12 @@ try {
   const health = await fetchPath('healthz')
   assert.deepEqual(await health.json(), { ok: true })
   const html = await fetchPath('')
-  assert.match(await html.text(), /\/bootstrap\.js/)
-  for (const [path, mime] of [['bootstrap.js', 'text/javascript'], ['app.js', 'text/javascript'], ['app.css', 'text/css']]) {
+  const markup = await html.text()
+  assert.match(markup, /\/bootstrap\.js/)
+  assert.match(markup, /href="\/icon\.svg"/)
+  const nonce = /name="csp-nonce" nonce="([a-f0-9]{32})"/.exec(markup)?.[1]
+  assert.ok(nonce && html.headers.get('content-security-policy')?.includes(`style-src 'self' 'nonce-${nonce}'`))
+  for (const [path, mime] of [['bootstrap.js', 'text/javascript'], ['app.js', 'text/javascript'], ['app.css', 'text/css'], ['icon.svg', 'image/svg+xml']]) {
     const response = await fetchPath(path!)
     assert.ok(response.ok && response.headers.get('content-type')?.includes(mime!))
     assert.ok((await response.text()).length > 0)

@@ -1,6 +1,6 @@
 // The client has no Bun/Node dependencies and can also run in application servers.
-export type { Profile, Session, Run, HarnessEvent, Capabilities } from '../../protocol/src/index.js'
-import type { Profile, Session, Run, HarnessEvent } from '../../protocol/src/index.js'
+export type { Profile, Session, Run, HarnessEvent, Capabilities, ReasoningEffort } from '../../protocol/src/index.js'
+import type { Profile, Session, Run, HarnessEvent, ReasoningEffort } from '../../protocol/src/index.js'
 
 export class HarnessClientError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message) }
@@ -29,7 +29,7 @@ export class HarnessClient {
   async info() { return this.request<{ protocolVersion: number; mode: string }>('/info') }
   async profiles() { return this.request<Profile[]>('/profiles') }
   async sessions() { return this.request<Session[]>('/sessions') }
-  async createSession(input: { app: 'fastharness' | 'fastppt' | 'fastwrite' | 'fastfigure'; projectId: string; profileId: string; title?: string; workspace?: string }) { return this.request<Session>('/sessions', input) }
+  async createSession(input: { app: 'fastharness' | 'fastppt' | 'fastwrite' | 'fastfigure'; projectId: string; profileId: string; reasoningEffort?: ReasoningEffort; title?: string; workspace?: string }) { return this.request<Session>('/sessions', input) }
   async session(id: string) { return this.request<{ session: Session; runs: Run[] }>(`/sessions/${encodeURIComponent(id)}`) }
   async start(sessionId: string, input: { content: string; task?: 'text' | 'image'; requestId?: string; images?: { mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; base64: string }[]; skills?: string[] }) {
     return this.request<Run>(`/sessions/${encodeURIComponent(sessionId)}/runs`, { ...input, requestId: input.requestId ?? crypto.randomUUID() })

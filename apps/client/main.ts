@@ -12,6 +12,7 @@ const css = build.outputs.find(output => output.path.endsWith('.css'))
 if (!js || !css) throw new Error('FastHarness UI build is missing JavaScript or CSS')
 await startClient({
   html: Bun.file(new URL('./index.html', import.meta.url)),
+  icon: Bun.file(new URL('./icon.svg', import.meta.url)),
   bootstrap: Bun.file(new URL('./bootstrap.js', import.meta.url)),
   js, css,
 })

@@ -2,7 +2,7 @@
   "name": "fastharness",
   "private": true,
   "type": "module",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "packageManager": "bun@1.4.0",
   "workspaces": [
     "packages/*"
@@ -21,13 +21,16 @@
     "test:transport": "bun run --cwd packages/transport test"
   },
   "dependencies": {
+    "@assistant-ui/react": "0.15.38",
     "@fastrd/harness-client": "workspace:*",
     "@fastrd/harness-protocol": "workspace:*",
     "@fastrd/harness-runtime": "workspace:*",
-    "react": "^19.2.0",
-    "react-dom": "^19.2.0",
     "@fastrd/ui-foundation": "0.5.0",
-    "@fastrd/ui-react": "0.5.0"
+    "@heroui/react": "3.2.8",
+    "@heroui/styles": "3.2.8",
+    "lucide-react": "1.85.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
   },
   "devDependencies": {
     "@types/bun": "^1.3.0",

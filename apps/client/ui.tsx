@@ -1,51 +1,185 @@
-import { Button, Select } from '@fastrd/ui-react'
-import { initColorMode } from '@fastrd/ui-foundation'
-import '@fastrd/ui-foundation/tokens.css'
-import '@fastrd/ui-foundation/controls.css'
-import React, { useEffect, useMemo, useState } from 'react'
+import { Button } from '@heroui/react'
+import { initColorMode, type ColorModeState } from '@fastrd/ui-foundation'
+// Use HeroUI's compiled stylesheet, since Bun does not expand Tailwind's @apply.
+import '../../node_modules/@heroui/styles/dist/heroui.min.css'
+import { ArrowUp, Cloud, Menu, MessageSquare, Monitor, Moon, Paperclip, Plus, RefreshCw, Search, Settings2, Square, Sun, X } from 'lucide-react'
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { HarnessClient } from '../../packages/client/src/index.ts'
-import type { Profile, Session, Run, HarnessEvent } from '../../packages/protocol/src/index.ts'
+import { Conversation } from './Conversation.tsx'
+import { WorkspaceSettings } from './WorkspaceSettings.tsx'
+import { WorkspaceSelect } from './WorkspaceSelect.tsx'
+import { errorMessage, modelLabel, useWorkbench, type Environment, type TaskImage } from './useWorkbench.ts'
 import './ui.css'
 
-function App() {
-  const [environment, setEnvironment] = useState('local'), [profiles, setProfiles] = useState<Profile[]>([]), [sessions, setSessions] = useState<Session[]>([])
-  const [selected, setSelected] = useState(''), [runs, setRuns] = useState<Run[]>([]), [events, setEvents] = useState<HarnessEvent[]>([]), [profileId, setProfileId] = useState('')
-  const [content, setContent] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false), [settings, setSettings] = useState(false)
-  const [connection, setConnection] = useState({ url: '', issuer: '', clientId: 'fastharness' }), [login, setLogin] = useState<any>({ status: 'signed-out' })
-  const [profileForm, setProfileForm] = useState({ id: 'local-codex', name: '本机 Codex', provider: 'codex', model: '', workspaceRoot: '', policy: 'review' })
-  const [images, setImages] = useState<{ mediaType: any; base64: string }[]>([])
-  const client = useMemo(() => new HarnessClient({ url: location.origin + (environment === 'local' ? '/api/harness/v1' : '/api/connections/cloud/v1') }), [environment])
-  const selectedProfile = profiles.find(p => p.id === profileId)
-  async function action(fn: () => Promise<void>) { setError(''); setBusy(true); try { await fn() } catch (e: any) { setError(e.message) } finally { setBusy(false) } }
-  async function refresh() { const [p, s] = await Promise.all([client.profiles(), client.sessions()]); setProfiles(p); setSessions(s); setProfileId(id => p.some(x => x.id === id) ? id : p[0]?.id ?? '') }
-  useEffect(() => { let live = true; setSelected(''); setRuns([]); setEvents([]); setProfiles([]); setSessions([]); Promise.all([client.profiles(), client.sessions()]).then(([p,s]) => { if (live) { setProfiles(p); setSessions(s); setProfileId(p[0]?.id ?? ''); setError('') } }, e => { if (live) setError(e.message) }); return () => { live = false } }, [client])
-  useEffect(() => { let live = true; const poll = async () => { try { const response = await fetch('/api/connection'); if (!response.ok) return; const state = await response.json(); if (live) { setLogin(state.login); if (state.connection) setConnection(state.connection) } } catch {} }; void poll(); const timer = setInterval(poll, 3000); return () => { live = false; clearInterval(timer) } }, [])
-  useEffect(() => {
-    if (!selected) return
-    const controller = new AbortController()
-    void (async () => {
-      try {
-        const state = await client.session(selected); if (controller.signal.aborted) return; setRuns(state.runs); setEvents([])
-        const current = state.runs.at(-1)
-        if (!current || current.status !== 'running') return
-        for await (const event of client.events(current.id, { signal: controller.signal })) {
-          if (controller.signal.aborted) return
-          setEvents(all => [...all, event])
-          if (event.type === 'assistant.delta') setRuns(all => all.map(run => run.id === current.id ? { ...run, output: '' } : run))
-        }
-        if (!controller.signal.aborted) setRuns((await client.session(selected)).runs)
-      } catch (e: any) { if (!controller.signal.aborted) setError(e.message) }
-    })()
-    return () => controller.abort()
-  }, [selected, client, busy])
-  const active = runs.find(run => run.status === 'running'), pending = events.filter(e => e.type === 'approval.requested' && !events.some(r => r.type === 'approval.resolved' && r.data.approvalId === e.data.approvalId))
-  async function send() {
-    let id = selected
-    if (!id) { const session = await client.createSession({ app: 'fastharness', projectId: 'workbench', profileId, title: content.slice(0, 60) }); id = session.id; setSelected(id) }
-    await client.start(id, { content, images }); setContent(''); setImages([]); await refresh(); setRuns((await client.session(id)).runs)
-  }
-  return <div className="shell"><aside><div className="brand"><span>F</span><div>FastHarness<small>研究执行工作台</small></div></div><div className="environment"><label>执行环境</label><Select aria-label="执行环境" value={environment} onChange={e => setEnvironment(e.target.value)}><option value="local">本机 Harness</option><option value="cloud">云端 AgentHost</option></Select><small>{environment === 'local' ? '进程与文件保留在本机' : connection.url || '尚未配置云端地址'}</small></div><Button className="new" onClick={() => { setSelected(''); setRuns([]); setEvents([]) }}>＋ 新会话</Button><div className="session-list">{sessions.map(s => <Button className={selected === s.id ? 'selected' : ''} key={s.id} onClick={() => setSelected(s.id)}>{s.title}<small>{s.app} · {new Date(s.updatedAt).toLocaleDateString()}</small></Button>)}</div><Button onClick={() => setSettings(true)}>连接与配置 <span>↗</span></Button><div className="footer">统一执行 · 独立研究工具</div></aside><main><header><div><small>{environment === 'local' ? 'LOCAL ENVIRONMENT' : 'CLOUD ENVIRONMENT'}</small><h1>{sessions.find(s => s.id === selected)?.title || '开始一次研究任务'}</h1></div><Button onClick={() => void action(refresh)}>刷新</Button></header>{error && <div role="alert" className="error">{error}</div>}<div className="conversation">{!runs.length && <div className="empty"><div className="spark">✳</div><h2>让任务在合适的环境运行</h2><p>连接本机 Agent，或登录 FastCAS 使用团队统一配置。<br/>在同一处查看进度、处理审批、继续会话。</p><div className="products"><span>FastPPT <small>演示与文件</small></span><span>FastWrite <small>写作与审阅</small></span><span>FastFigure <small>绘图与视觉</small></span></div></div>}{runs.map(run => <article key={run.id}><div className="user-message">{run.content}</div><div className="run-label">{run.profile.provider} · {run.profile.model} <span>{run.status}</span></div><pre>{run.status === 'running' ? events.filter(e => e.runId === run.id && e.type === 'assistant.delta').map(e => e.data.text).join('') || run.output || '正在等待 Agent…' : run.output}</pre>{run.error && <div className="error">{run.error}</div>}</article>)}{pending.map(e => <div className="approval" key={e.sequence}><strong>需要你的决定</strong><p>{String(e.data.reason)}</p><Button onClick={() => void action(async () => { await client.approve(e.runId, String(e.data.approvalId), 'decline') })}>拒绝</Button><Button onClick={() => void action(async () => { await client.approve(e.runId, String(e.data.approvalId), 'accept') })}>允许本次</Button></div>)}</div><form className="composer" onSubmit={e => { e.preventDefault(); void action(send) }}><textarea aria-label="任务描述" placeholder="描述任务，或继续当前会话…" value={content} onChange={e => setContent(e.target.value)} /><div className="composer-tools"><Select aria-label="Harness 配置" disabled={!!selected} value={profileId} onChange={e => setProfileId(e.target.value)}>{!profiles.length && <option value="">请先添加可用配置</option>}{profiles.map(p => <option key={p.id} value={p.id}>{p.name} · {p.model || 'CLI 默认'}</option>)}</Select><label className="upload">＋ 图片<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple onChange={e => void action(async () => { const result = []; for (const file of Array.from(e.target.files ?? [])) { if (file.size > 10_000_000) throw new Error('单张图片上限 10 MB'); const data = await new Promise<string>((yes,no) => { const r = new FileReader(); r.onload = () => yes(String(r.result)); r.onerror = no; r.readAsDataURL(file) }); result.push({ mediaType: file.type, base64: data.split(',')[1] }) }; if (result.length > 8) throw new Error('最多 8 张图片'); setImages(result) })} /></label>{images.length > 0 && <Button type="button" onClick={() => setImages([])}>{images.length} 张 ×</Button>}{active ? <Button type="button" onClick={() => void action(async () => { await client.cancel(active.id) })}>停止</Button> : <Button type="submit" className="primary" disabled={busy || !content.trim() || !profileId}>发送 ↑</Button>}</div><small>{selectedProfile?.policy === 'workspace' ? '文件操作在所选环境执行；审批将在会话中显示。' : '审阅模式 · 工具执行关闭 · 结果由应用确认后采用'}</small></form></main>{settings && <div className="modal-backdrop"><section className="modal"><Button className="close" onClick={() => setSettings(false)}>关闭 ×</Button><h2>连接与配置</h2><h3>云端 AgentHost</h3>{(['url','issuer','clientId'] as const).map(key => <label key={key}>{({ url: 'AgentHost Harness 地址', issuer: 'FastCAS Issuer', clientId: '公开客户端 ID' })[key]}<input value={connection[key]} placeholder={key === 'url' ? 'https://host.example/api/harness/v1' : ''} onChange={e => setConnection({ ...connection, [key]: e.target.value })} /></label>)}<Button onClick={() => void action(async () => { const r = await fetch('/api/connection', { method: 'POST', body: JSON.stringify(connection) }); if (!r.ok) throw new Error('连接配置无效'); await fetch('/api/connection/login', { method: 'POST' }) })}>保存并通过 FastCAS 登录</Button><Button onClick={() => void action(async () => { await fetch('/api/connection/logout', { method: 'POST' }) })}>断开登录</Button><p>状态：{login.status}</p>{login.verificationUri && <p><a href={login.verificationUri} target="_blank" rel="noreferrer">打开 FastCAS 授权页 ↗</a> · 验证码 <strong>{login.userCode}</strong></p>}{login.error && <p className="error">{login.error}</p>}<hr/><h3>添加本机配置</h3><p>云端配置由 AgentHost 管理员维护。</p>{(['id','name','model','workspaceRoot'] as const).map(key => <label key={key}>{({ id: '配置 ID', name: '显示名称', model: '模型名称', workspaceRoot: '允许使用的工作区根目录（绝对路径）' })[key]}<input value={profileForm[key]} onChange={e => setProfileForm({ ...profileForm, [key]: e.target.value })} /></label>)}<label>Agent<Select value={profileForm.provider} onChange={e => setProfileForm({ ...profileForm, provider: e.target.value, policy: 'review' })}><option value="codex">Codex</option><option value="claude">Claude</option></Select></label><label>权限<Select value={profileForm.policy} onChange={e => setProfileForm({ ...profileForm, policy: e.target.value })}><option value="review">审阅：禁止工具执行</option>{profileForm.provider === 'codex' && <option value="workspace">工作区：受控文件操作</option>}</Select></label><Button onClick={() => void action(async () => { const response = await fetch('/api/harness/v1/profiles', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedVersion: 0, profile: { ...profileForm, apps: ['fastharness','fastppt','fastwrite','fastfigure'], subjects: ['local'] } }) }); if (!response.ok) throw new Error((await response.json()).error.message); await refresh(); setSettings(false) })}>创建本机配置</Button></section></div>}</div>
+const theme = initColorMode({ storageKey: 'fastharness.theme' })
+const applyTheme = ({ resolved }: ColorModeState) => { document.documentElement.dataset.theme = resolved }
+applyTheme(theme)
+theme.subscribe(applyTheme)
+
+const fileTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+type Attachment = { id: string; name: string; size: number; image: TaskImage }
+const dateLabel = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric' })
+const appLabels = { fastharness: '工作台', fastppt: 'FastPPT', fastwrite: 'FastWrite', fastfigure: 'FastFigure' }
+
+function readAttachment(file: File): Promise<Attachment> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve({ id: crypto.randomUUID(), name: file.name, size: file.size,
+      image: { mediaType: file.type as TaskImage['mediaType'], base64: String(reader.result).split(',')[1] ?? '' } })
+    reader.onerror = () => reject(new Error('无法读取图片。'))
+    reader.readAsDataURL(file)
+  })
 }
-initColorMode({ storageKey: 'fastharness.theme' })
+
+function App() {
+  const state = useWorkbench()
+  const { environment, library, selected, selectedSession, selectedProfile, loading, threadLoading, busy } = state
+  const [settings, setSettings] = useState<'local' | 'cloud' | null>(() => new URLSearchParams(location.search).get('settings') === '1' ? 'local' : null)
+  const [sidebar, setSidebar] = useState(false)
+  const [search, setSearch] = useState('')
+  const [content, setContent] = useState('')
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [reading, setReading] = useState(false)
+  const [dark, setDark] = useState(() => theme.resolved === 'dark')
+  const textarea = useRef<HTMLTextAreaElement>(null)
+  const upload = useRef<HTMLInputElement>(null)
+  const menu = useRef<HTMLButtonElement>(null)
+  const attachmentVersion = useRef(0)
+  const running = state.runs.find(run => run.status === 'running')
+  const restoringCloud = environment === 'cloud' && state.cloud.login.status === 'restoring'
+  const blocked = environment === 'cloud' && state.cloud.login.status !== 'connected'
+  const filteredSessions = library.sessions.filter(session => session.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
+  const canSend = !busy && !reading && !threadLoading && !blocked && !running && !!content.trim() && (!!selected || !!state.profileId)
+
+  useEffect(() => theme.subscribe(({ resolved }) => setDark(resolved === 'dark')), [])
+  useEffect(() => {
+    if (!sidebar) return
+    function escape(event: KeyboardEvent) {
+      if (event.key === 'Escape') { setSidebar(false); menu.current?.focus() }
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [sidebar])
+
+  function resetDraft() {
+    attachmentVersion.current++
+    setReading(false)
+    setContent('')
+    setAttachments([])
+  }
+
+  function chooseSession(id: string) {
+    if (busy) return
+    if (id !== selected) { state.openSession(id); resetDraft() }
+    setSidebar(false)
+  }
+
+  async function attach(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ''
+    if (!files.length) return
+    const version = ++attachmentVersion.current
+    state.setError('')
+    setReading(true)
+    try {
+      if (files.some(file => !fileTypes.has(file.type))) throw new Error('请选择 PNG、JPEG、WebP 或 GIF 图片。')
+      if (files.some(file => file.size > 10_000_000)) throw new Error('单张图片上限为 10 MB。')
+      if (attachments.length + files.length > 8) throw new Error('最多可以添加 8 张图片。')
+      if (attachments.reduce((total, item) => total + item.size, 0) + files.reduce((total, file) => total + file.size, 0) > 16_000_000) throw new Error('图片总大小上限为 16 MB。')
+      const loaded = await Promise.all(files.map(readAttachment))
+      if (version === attachmentVersion.current) setAttachments(previous => [...previous, ...loaded])
+    } catch (problem) {
+      if (version === attachmentVersion.current) state.setError(errorMessage(problem))
+    } finally {
+      if (version === attachmentVersion.current) setReading(false)
+    }
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (!canSend || !await state.send(content, attachments.map(item => item.image))) return
+    resetDraft()
+    textarea.current?.focus()
+  }
+
+  function usePrompt(text: string) {
+    setContent(text)
+    requestAnimationFrame(() => {
+      textarea.current?.focus()
+      textarea.current?.setSelectionRange(text.length, text.length)
+    })
+  }
+
+  return <div className="workbench" data-sidebar={sidebar ? 'open' : undefined}>
+    {sidebar && <button type="button" className="sidebar-scrim" aria-label="关闭侧栏" onClick={() => setSidebar(false)} />}
+    <aside className="sidebar" id="session-sidebar" aria-label="FastHarness 会话">
+      <div className="brand"><img src="/icon.svg" alt="" width="38" height="38" /><div><strong>FastHarness</strong><span>研究执行工作台</span></div></div>
+      <div className="sidebar-controls">
+        <Button variant="primary" className="new-session" fullWidth isDisabled={busy} onPress={() => { chooseSession(''); resetDraft(); textarea.current?.focus() }}><Plus size={18} />新会话</Button>
+        <div className="session-search"><Search size={16} aria-hidden="true" /><input type="search" aria-label="搜索会话" placeholder="搜索会话" value={search} onChange={event => setSearch(event.target.value)} /></div>
+      </div>
+      <div className="session-history">
+        <h2>会话记录</h2>
+        {loading && !library.sessions.length ? <p className="sidebar-empty" role="status">正在加载会话…</p> :
+          !filteredSessions.length ? <p className="sidebar-empty">{search.trim() ? '没有找到匹配的会话' : restoringCloud ? '正在恢复云端连接' : blocked ? '登录后查看云端会话' : '暂无会话'}</p> :
+            <nav aria-label="会话记录">{filteredSessions.map(session => <Button key={session.id} variant="ghost" className="session-row" aria-current={selected === session.id ? 'true' : undefined} isDisabled={busy} onPress={() => chooseSession(session.id)}>
+              <MessageSquare size={16} aria-hidden="true" />
+              <span className="session-info"><strong>{session.title}</strong><small>{appLabels[session.app]} · {dateLabel.format(new Date(session.updatedAt))}</small></span>
+            </Button>)}</nav>}
+      </div>
+      <div className="sidebar-footer">
+        <Button variant="ghost" className="settings-trigger" onPress={() => { setSettings(environment); setSidebar(false) }}><Settings2 size={18} />连接与配置</Button>
+        <Button variant="ghost" isIconOnly size="sm" aria-label={dark ? '切换浅色主题' : '切换深色主题'} onPress={() => theme.setMode(dark ? 'light' : 'dark')}>{dark ? <Sun size={17} /> : <Moon size={17} />}</Button>
+      </div>
+    </aside>
+    <main className="main">
+      <header className="topbar">
+        <Button ref={menu} className="mobile-menu" variant="ghost" isIconOnly size="sm" aria-label="打开会话侧栏" aria-expanded={sidebar} aria-controls="session-sidebar" onPress={() => setSidebar(value => !value)}><Menu size={19} /></Button>
+        <h1>{selectedSession?.title ?? (selected ? '会话' : '工作台')}</h1>
+        <div className="topbar-actions">
+          <WorkspaceSelect label="执行环境" value={environment} disabled={busy}
+            startIcon={environment === 'local' ? <Monitor size={15} aria-hidden="true" /> : <Cloud size={15} aria-hidden="true" />}
+            options={[{ value: 'local', label: '本机 Harness' }, { value: 'cloud', label: '云端 AgentHost' }]}
+            onChange={value => { state.switchEnvironment(value as Environment); setSearch(''); resetDraft() }} />
+          <Button variant="ghost" isIconOnly size="sm" aria-label="刷新会话" isDisabled={busy || loading} onPress={state.requestRefresh}><RefreshCw size={17} /></Button>
+        </div>
+      </header>
+      {state.error && <div className="global-alert alert" role="alert"><span>{state.error}</span><Button variant="ghost" size="sm" isIconOnly aria-label="关闭错误提示" onPress={() => state.setError('')}><X size={16} /></Button></div>}
+      <Conversation runs={state.runs} events={state.events} loading={threadLoading} blocked={blocked} restoring={restoringCloud} busy={busy} onFill={usePrompt} onSettings={() => setSettings('cloud')} onSend={text => state.send(text, [])} onApprove={state.approve} />
+      <footer className="composer-region">
+        <form className="composer" onSubmit={event => void submit(event)}>
+          {attachments.length > 0 && <div className="attachments" aria-label="已添加图片">{attachments.map(({ id, name, image }) => <div className="attachment" key={id}>
+            <img src={`data:${image.mediaType};base64,${image.base64}`} alt="" /><span title={name}>{name}</span>
+            <Button variant="ghost" isIconOnly size="sm" aria-label={`移除 ${name}`} isDisabled={busy} onPress={() => setAttachments(current => current.filter(item => item.id !== id))}><X size={14} /></Button>
+          </div>)}</div>}
+          <textarea ref={textarea} rows={2} aria-label="任务描述" placeholder={selected ? '继续当前会话…' : '描述你的任务，或附上一张图片…'} value={content} onChange={event => setContent(event.target.value)} readOnly={busy} onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              event.currentTarget.form?.requestSubmit()
+            }
+          }} />
+          <div className="composer-tools">
+            <input ref={upload} type="file" hidden accept="image/png,image/jpeg,image/webp,image/gif" multiple onChange={event => void attach(event)} />
+            <Button type="button" variant="ghost" isIconOnly size="sm" aria-label="添加图片" isDisabled={busy || reading || blocked} onPress={() => upload.current?.click()}><Paperclip size={18} /></Button>
+            <div className="profile-picker">
+              {selected ? <span title={selectedProfile?.model}>{selectedProfile?.name ?? '会话配置'}</span> :
+                <WorkspaceSelect label="Harness 配置" value={state.profileId} onChange={state.setProfileId}
+                  disabled={busy || blocked || !library.profiles.length} placeholder={restoringCloud ? '恢复云端连接中' : blocked ? '等待云端登录' : '暂无执行配置'}
+                  options={library.profiles.map(profile => ({ value: profile.id, label: `${profile.name} · ${modelLabel(profile.model)}` }))} />}
+            </div>
+            <div className="composer-spacer" />
+            {running ? <Button type="button" variant="secondary" size="sm" isIconOnly aria-label="停止运行" isDisabled={busy} onPress={() => void state.cancel(running.id)}><Square size={16} /></Button> :
+              <Button type="submit" variant="primary" size="sm" isIconOnly aria-label="发送" isDisabled={!canSend}><ArrowUp size={19} /></Button>}
+          </div>
+        </form>
+        <div className="composer-caption">
+          <span>{selectedProfile?.policy === 'workspace' ? '工作区模式 · 文件操作可能需要审批' : selectedProfile ? '审阅模式 · 工具执行关闭' : environment === 'local' && !loading ? <button type="button" onClick={() => setSettings('local')}>添加本机配置以开始</button> : null}</span>
+          <span className="keyboard-hint"><kbd>Enter</kbd> 发送 <span aria-hidden="true">·</span> <kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
+        </div>
+      </footer>
+    </main>
+    {settings && <WorkspaceSettings initialTab={settings} profiles={environment === 'local' ? library.profiles : undefined} cloud={state.cloud} refreshCloud={state.refreshCloud} requestRefresh={state.requestRefresh} onClose={() => setSettings(null)} />}
+  </div>
+}
+
 createRoot(document.getElementById('root')!).render(<App />)

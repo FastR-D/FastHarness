@@ -1,7 +1,7 @@
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { relative, join, isAbsolute } from 'node:path'
 import { JsonlRpcClient, type RpcMessage } from '../../transport/src/index.ts'
-import type { ProfileConfig, HarnessEvent } from '@fastrd/harness-protocol'
+import { LOCAL_DEFAULT_MODEL, type ProfileConfig, type HarnessEvent } from '@fastrd/harness-protocol'
 import type { StoredSession } from './store.ts'
 import { mcpBearerToken, mcpServers, type CatalogCommand, type McpPlugin } from './mcp.ts'
 import { prepareProviderHistory } from './provider-history.ts'
@@ -38,6 +38,7 @@ export const execute: Execute = input => input.profile.provider === 'codex' ? co
 
 async function codex(input: ProviderInput): Promise<string> {
   const { profile: p, session: s } = input
+  const model = p.model === LOCAL_DEFAULT_MODEL ? {} : { model: p.model }
   const plugins = input.mcp ?? []
   const env = input.launch ? undefined : environment(p, plugins)
   const mcp = mcpServers(plugins, s.workspace, input.catalogCommand)
@@ -152,13 +153,14 @@ async function codex(input: ProviderInput): Promise<string> {
     input.signal.throwIfAborted(); rpc.start()
     await rpc.request('initialize', { clientInfo: { name: 'fastharness', version: '1.0.0' } }); rpc.notify('initialized')
     const thread = object(await rpc.request(s.providerId ? 'thread/resume' : 'thread/start', {
-      ...(s.providerId ? { threadId: s.providerId } : {}), cwd: s.workspace, model: p.model,
+      ...(s.providerId ? { threadId: s.providerId } : {}), cwd: s.workspace, ...model,
       approvalPolicy: p.policy === 'review' ? 'never' : 'on-request', sandbox: input.isolated ? 'danger-full-access' : p.policy === 'review' && input.task !== 'image' ? 'read-only' : 'workspace-write',
     }))
     threadId = object(thread.thread).id
     if (!threadId) throw new Error('Codex did not return a thread ID')
     input.bind(threadId); input.signal.throwIfAborted()
-    const turn = object(await rpc.request('turn/start', { threadId, model: p.model, cwd: s.workspace,
+    const turn = object(await rpc.request('turn/start', { threadId, ...model, cwd: s.workspace,
+      ...(p.reasoningEffort ? { effort: p.reasoningEffort } : {}),
       approvalPolicy: p.policy === 'review' ? 'never' : 'on-request',
       sandboxPolicy: input.isolated ? {type:'externalSandbox',networkAccess:'restricted'} : p.policy === 'review' && input.task !== 'image' ? { type: 'readOnly', networkAccess: false } : { type: 'workspaceWrite', writableRoots: [s.workspace], networkAccess: false, excludeSlashTmp: true, excludeTmpdirEnvVar: true },
       input: [{ type: 'text', text: input.content, text_elements: [] }, ...input.images.map(image => ({ type: 'localImage', path: image.path })), ...input.skills.map(id => ({ type: 'skill', name: p.skills[id].name, path: p.skills[id].path }))],
@@ -181,7 +183,7 @@ async function claude(input: ProviderInput): Promise<string> {
     ? { type: 'http', url: server.url, ...(server.bearerTokenEnv ? { headers: { Authorization: 'Bearer ${' + server.bearerTokenEnv + '}' } } : {}) }
     : { type: 'stdio', command: server.command, args: server.args }]))
   const allowedTools = plugins.flatMap(plugin => (plugin.tools ?? ['*']).map(tool => `mcp__${plugin.id}__${tool}`))
-  const args = [...p.args, ...settings, '--bare', '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', '', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: servers }), ...(allowedTools.length ? ['--allowedTools', ...allowedTools] : []), '--permission-mode', 'dontAsk', '--model', p.model, s.providerId ? '--resume' : '--session-id', id]
+  const args = [...p.args, ...settings, '--bare', '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', '', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: servers }), ...(allowedTools.length ? ['--allowedTools', ...allowedTools] : []), '--permission-mode', 'dontAsk', ...(p.model === LOCAL_DEFAULT_MODEL ? [] : ['--model', p.model]), ...(p.reasoningEffort ? ['--effort', p.reasoningEffort] : []), s.providerId ? '--resume' : '--session-id', id]
   const launch=input.launch?.('claude',args)??{command:p.command??'claude',args,env,cwd:s.workspace}
   const child = Bun.spawn([launch.command,...launch.args], { ...launch, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' })
   let timer: ReturnType<typeof setTimeout> | undefined

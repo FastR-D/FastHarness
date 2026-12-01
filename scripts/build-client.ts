@@ -24,6 +24,7 @@ try {
   const entry = join(stage, 'client.ts')
   await Bun.write(entry, `
 import html from '../../apps/client/index.html' with { type: 'file' }
+import icon from '../../apps/client/icon.svg' with { type: 'file' }
 import bootstrap from '../../apps/client/bootstrap.js' with { type: 'file' }
 import js from './ui.js' with { type: 'file' }
 import css from './ui.css' with { type: 'file' }
@@ -34,7 +35,7 @@ const argument = process.argv[2]
 if (argument === '--version') console.log(${JSON.stringify(version)})
 else if (argument === 'mcp-catalog') await startCatalog(process.argv[3])
 else if (!argument) await startClient({
-  html: Bun.file(html), bootstrap: Bun.file(bootstrap), js: Bun.file(js), css: Bun.file(css),
+  html: Bun.file(html), icon: Bun.file(icon), bootstrap: Bun.file(bootstrap), js: Bun.file(js), css: Bun.file(css),
 }, { command: process.execPath, args: ['mcp-catalog'] })
 else throw new Error('Usage: fastharness [--version | mcp-catalog <manifest>]')
 `)

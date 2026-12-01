@@ -2,7 +2,7 @@ import {ContainerExecutor,type ContainerConfiguration} from './isolation.ts'
 import { mkdir, realpath, writeFile, rm } from 'node:fs/promises'
 import { resolve, relative, join, isAbsolute } from 'node:path'
 import { createHash } from 'node:crypto'
-import { CreateSession, StartRun, ProfileInput, publicProfile, HarnessError, VERSION, type Principal, type ProfileConfig, type HarnessEvent, type Run } from '@fastrd/harness-protocol'
+import { CreateSession, StartRun, ProfileInput, ReasoningEffort, publicProfile, HarnessError, LOCAL_DEFAULT_MODEL, VERSION, type Principal, type ProfileConfig, type HarnessEvent, type Run } from '@fastrd/harness-protocol'
 import { Store, type StoredSession, type StoredRun } from './store.ts'
 import { execute, type Execute } from './providers.ts'
 import { authenticator, type CASConfig } from './auth.ts'
@@ -26,7 +26,10 @@ export class Runtime {
   }
   profile(id: string, principal: Principal, app?: string): ProfileConfig {
     const p = this.store.get<ProfileConfig>('profile', id)
-    if (!p || !principal.admin && !p.subjects.includes(principal.subject) || app && !p.apps.includes(app as any)) throw new HarnessError(403, 'PROFILE_DENIED', 'This profile is not available to this user/application')
+    const allowed = p && (principal.pairedApp
+      ? p.apps.includes(principal.pairedApp) && (!app || app === principal.pairedApp) && p.subjects.includes('local')
+      : (principal.admin || p.subjects.includes(principal.subject)) && (!app || p.apps.includes(app as any)))
+    if (!p || !allowed) throw new HarnessError(403, 'PROFILE_DENIED', 'This profile is not available to this user/application')
     return p
   }
   session(id: string, principal: Principal): StoredSession {
@@ -45,12 +48,17 @@ export class Runtime {
     return this.options.mode === 'local' ? (this.options.mcpPlugins ?? []).filter(plugin => matchesMcp(plugin, profile, session)) : []
   }
   private profileView(profile: ProfileConfig, session?: StoredSession) {
-    const view = publicProfile(profile)
+    const allowedReasoningEfforts = profile.allowedReasoningEfforts ?? (this.options.mode === 'local' ? [...ReasoningEffort.options] : [])
+    const view = publicProfile({ ...profile, allowedReasoningEfforts })
     return { ...view, capabilities: { ...view.capabilities, mcp: this.plugins(profile, session).length > 0 } }
   }
   async saveProfile(value: unknown, expectedVersion?: number) {
     const parsed = ProfileInput.parse(value), old = this.store.get<ProfileConfig>('profile', parsed.id)
     if (old && !Object.prototype.hasOwnProperty.call(value, 'env')) parsed.env = old.env
+    if (this.options.mode === 'cloud' && parsed.model === LOCAL_DEFAULT_MODEL) throw new HarnessError(400, 'INVALID_MODEL', 'Cloud profiles require a configured model')
+    if (parsed.allowedReasoningEfforts && new Set(parsed.allowedReasoningEfforts).size !== parsed.allowedReasoningEfforts.length) {
+      throw new HarnessError(400, 'INVALID_REASONING_EFFORT', 'Reasoning effort levels must be unique')
+    }
     if (expectedVersion !== undefined && (old?.version ?? 0) !== expectedVersion) throw new HarnessError(409, 'VERSION_CONFLICT', 'Profile changed; reload before saving')
     if (old && this.store.all<StoredSession>('session').some(session => session.profileId === old.id) && (old.provider !== parsed.provider || old.workspaceRoot !== parsed.workspaceRoot || old.policy !== parsed.policy)) throw new HarnessError(409, 'PROFILE_IN_USE', 'Create a new profile to change provider, workspace root, or policy after sessions exist')
     if (parsed.provider === 'claude' && (parsed.policy !== 'review' || Object.keys(parsed.skills).length)) throw new HarnessError(400, 'CAPABILITY_UNSUPPORTED', 'Claude profiles currently support review without skills')
@@ -60,14 +68,35 @@ export class Runtime {
     if ((this.store.get<ProfileConfig>('profile', parsed.id)?.version ?? 0) !== (old?.version ?? 0)) throw new HarnessError(409, 'VERSION_CONFLICT', 'Profile changed while saving')
     this.store.put('profile', profile); return this.profileView(profile)
   }
-  async fetch(request: Request): Promise<Response> {
+  fetch(request: Request): Promise<Response> {
+    return this.handleRequest(request)
+  }
+
+  pairedRequest(app: 'fastppt' | 'fastfigure' | 'fastwrite', account: string, method: string, path: string, body: unknown): Promise<Response> {
+    const id = '[a-zA-Z0-9_-]{1,128}'
+    const routes: Record<string, RegExp> = {
+      GET: new RegExp(`^(?:info|profiles|sessions(?:/${id}(?:/files)?)?|runs/${id}(?:/events(?:\\?after=\\d+&wait=\\d+)?|/artifacts/${id})?)$`),
+      POST: new RegExp(`^(?:sessions|sessions/${id}/runs|runs/${id}/(?:cancel|approvals/${id}))$`),
+      PUT: new RegExp(`^sessions/${id}/files$`),
+    }
+    if (this.options.mode !== 'local' || !Object.hasOwn(routes, method) || typeof path !== 'string' || !routes[method]?.test(path)) {
+      return Promise.resolve(Response.json({ error: { code: 'BRIDGE_ROUTE_DENIED', message: 'Unsupported product bridge request' } }, { status: 403 }))
+    }
+    const subject = 'product:' + app + ':' + account
+    const request = new Request('http://127.0.0.1/api/harness/v1/' + path, {
+      method, ...(method !== 'GET' && body !== undefined ? { body: JSON.stringify(body) } : {})
+    })
+    return this.handleRequest(request, { subject, admin: false, local: false, pairedApp: app })
+  }
+
+  private async handleRequest(request: Request, paired?: Principal): Promise<Response> {
     try {
       if (new URL(request.url).pathname === '/healthz' && request.method === 'GET') {
         let ready = this.options.mode === 'local'
         if (this.container) try { await this.container.ready(); ready = true } catch { /* Return no host diagnostics. */ }
         return Response.json({ ok: ready }, { status: ready ? 200 : 503, headers: { 'Cache-Control': 'no-store' } })
       }
-      const principal = await this.authenticate(request)
+      const principal = paired ?? await this.authenticate(request)
       const url = new URL(request.url), path = url.pathname.replace(/^\/api\/harness\/v1/, '').split('/').filter(Boolean)
       if(this.options.mode==='cloud'&&principal.subject==='local'&&!['info','profiles','configuration'].includes(path[0]))throw new HarnessError(403,'USER_IDENTITY_REQUIRED','Management credentials cannot execute user tasks')
       if(this.options.mode==='cloud'&&['sessions','runs'].includes(path[0])&&this.container)await this.container.ensureRecovered()
@@ -95,7 +124,9 @@ export class Runtime {
         }
       }
       if (path[0] === 'profiles' && path.length === 1) {
-        if (request.method === 'GET') return json(this.store.profiles().filter(p => principal.admin || p.subjects.includes(principal.subject)).map(profile => this.profileView(profile)))
+        if (request.method === 'GET') return json(this.store.profiles().filter(p => principal.pairedApp
+          ? p.apps.includes(principal.pairedApp) && p.subjects.includes('local')
+          : principal.admin || p.subjects.includes(principal.subject)).map(profile => this.profileView(profile)))
         if (request.method === 'PUT') {
           if (!principal.admin) throw new HarnessError(403, 'ADMIN_REQUIRED', 'Profiles are managed by the environment administrator')
           const input = await body(); return json(await this.saveProfile(input.profile, input.expectedVersion))
@@ -105,6 +136,9 @@ export class Runtime {
         if (request.method === 'GET') return json(this.store.all<StoredSession>('session').filter(s => s.subject === principal.subject).filter(s => { try { this.profile(s.profileId, principal, s.app); return true } catch { return false } }).map(s => this.publicSession(s)))
         if (request.method === 'POST') {
           const input = CreateSession.parse(await body()), p = this.profile(input.profileId, principal, input.app)
+          if (input.reasoningEffort && !this.profileView(p).allowedReasoningEfforts?.includes(input.reasoningEffort)) {
+            throw new HarnessError(403, 'REASONING_EFFORT_DENIED', 'The selected profile does not allow this reasoning effort')
+          }
           if (input.app === 'fastfigure' && p.policy !== 'review') throw new HarnessError(403, 'POLICY_DENIED', 'FastFigure requires a review profile without tools')
           if (input.workspace && !principal.local) throw new HarnessError(400, 'REMOTE_PATH_DENIED', 'Cloud workspaces are allocated by the server; client paths cannot be forwarded')
           const project = createHash('sha256').update(JSON.stringify([principal.subject, input.app, input.projectId])).digest('hex')
@@ -113,7 +147,7 @@ export class Runtime {
           if (rel.startsWith('..') || isAbsolute(rel)) throw new HarnessError(403, 'WORKSPACE_DENIED', 'Workspace is outside the configured root')
           await mkdir(workspace, { recursive: true, mode: 0o700 }); workspace = await realpath(workspace)
           if (relative(p.workspaceRoot, workspace).startsWith('..')) throw new HarnessError(403, 'WORKSPACE_DENIED', 'Workspace symlink escapes configured root')
-          const now = new Date().toISOString(), session: StoredSession = { id: crypto.randomUUID(), app: input.app, projectId: input.projectId, profileId: p.id, title: input.title, subject: principal.subject, workspace, createdAt: now, updatedAt: now }
+          const now = new Date().toISOString(), session: StoredSession = { id: crypto.randomUUID(), app: input.app, projectId: input.projectId, profileId: p.id, ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}), title: input.title, subject: principal.subject, workspace, createdAt: now, updatedAt: now }
           this.store.put('session', session); return json(this.publicSession(session), 201)
         }
       }
@@ -132,7 +166,11 @@ export class Runtime {
         }
         if (path.length === 2 && request.method === 'GET') return json({ session: this.publicSession(session), runs: this.store.all<StoredRun>('run').filter(r => r.sessionId === session.id).map(r => this.publicRun(r)).reverse() })
         if (path.length === 3 && path[2] === 'runs' && request.method === 'POST') {
-          const input = StartRun.parse(await body()), p = this.profile(session.profileId, principal, session.app)
+          const input = StartRun.parse(await body()), configured = this.profile(session.profileId, principal, session.app)
+          if (session.reasoningEffort && !this.profileView(configured).allowedReasoningEfforts?.includes(session.reasoningEffort)) {
+            throw new HarnessError(409, 'REASONING_EFFORT_DENIED', 'The profile changed. Start a new session to select another reasoning effort')
+          }
+          const p = session.reasoningEffort ? { ...configured, reasoningEffort: session.reasoningEffort } : configured
           if(this.options.mode==='cloud'){if(!this.container)throw new HarnessError(503,'ISOLATION_UNAVAILABLE','Cloud execution requires a configured isolated runner');this.container.validate(p);await this.container.ready()}
           if (input.skills.some(id => !p.skills[id]) || input.skills.length && p.provider !== 'codex') throw new HarnessError(400, 'SKILL_UNAVAILABLE', 'Requested skill is not registered on this environment')
           if (input.task === 'image' && !publicProfile(p).capabilities.imageGeneration) throw new HarnessError(400, 'CAPABILITY_UNSUPPORTED', 'This profile does not support image generation')
