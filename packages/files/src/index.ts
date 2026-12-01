@@ -11,13 +11,14 @@ export function safeName(path: string) {
 }
 export async function contained(root: string, path: string, create = false) {
   if (!safeName(path)) throw new HarnessError(400, 'UNSAFE_FILE', 'File path is not an allowed project file')
-  const full = join(root, path)
-  let dir = root
+  const canonicalRoot = await realpath(root)
+  const full = join(canonicalRoot, path)
+  let dir = canonicalRoot
   for (const component of path.split('/').slice(0, -1)) {
     dir = join(dir, component)
     if (create) await mkdir(dir, { recursive: true })
     const canonical = await realpath(dir)
-    if (relative(root, canonical).startsWith('..') || (await lstat(dir)).isSymbolicLink()) throw new HarnessError(403, 'UNSAFE_FILE', 'Symlink directories cannot be synchronized')
+    if (relative(canonicalRoot, canonical).startsWith('..') || (await lstat(dir)).isSymbolicLink()) throw new HarnessError(403, 'UNSAFE_FILE', 'Symlink directories cannot be synchronized')
   }
   try { if ((await lstat(full)).isSymbolicLink()) throw new HarnessError(403, 'UNSAFE_FILE', 'Symlinks cannot be synchronized') } catch (error: any) { if (error.code !== 'ENOENT') throw error }
   return full

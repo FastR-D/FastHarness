@@ -90,7 +90,10 @@ test('profile updates require version and do not change in-flight runs', async (
   expect(runtime.store.profiles()[0].env).toEqual(env)
 })
 test('workspace synchronization detects edits and refuses secrets and symlinks', async () => {
-  const { dir } = await setup(), root = join(dir, 'workspace')
+  const { dir } = await setup()
+  const alias = join(dir, 'parent-alias')
+  await symlink(dir, alias)
+  const root = join(alias, 'workspace')
   const before = await snapshot(root)
   const file = { path: 'deck/slides.md', base64: Buffer.from('# Hello').toString('base64'), sha256: hash('# Hello') }
   await importFiles(root, { revision: before.revision, files: [file] })

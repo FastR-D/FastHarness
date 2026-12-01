@@ -59,10 +59,16 @@ async function codex(input: ProviderInput): Promise<string> {
     let bytes: Buffer
     if (typeof item.result === 'string' && /^(?:data:image\/(?:png|jpeg|webp);base64,)?[A-Za-z0-9+/]+={0,2}$/.test(item.result)) bytes = Buffer.from(item.result.replace(/^data:image\/[^;]+;base64,/, ''), 'base64')
     else if (typeof item.savedPath === 'string') {
-      const providerRel = relative(s.workspace,item.savedPath)
-      if(providerRel.startsWith('..')||isAbsolute(providerRel))throw new Error('Generated image is outside the workspace')
-      const path = await realpath(input.hostWorkspace ? join(input.hostWorkspace,providerRel) : item.savedPath), rel = relative(input.hostWorkspace??s.workspace, path)
-      if (rel.startsWith('..') || !rel || (await stat(path)).size > 12_000_000) throw new Error('Generated image path is outside this workspace')
+      let savedPath = item.savedPath
+      if (input.hostWorkspace) {
+        const providerRel = relative(s.workspace, savedPath)
+        if (providerRel.startsWith('..') || isAbsolute(providerRel)) throw new Error('Generated image is outside the workspace')
+        savedPath = join(input.hostWorkspace, providerRel)
+      }
+      const workspace = await realpath(input.hostWorkspace ?? s.workspace)
+      const path = await realpath(savedPath)
+      const rel = relative(workspace, path)
+      if (rel.startsWith('..') || isAbsolute(rel) || !rel || (await stat(path)).size > 12_000_000) throw new Error('Generated image path is outside this workspace')
       bytes = await readFile(path)
     } else throw new Error('Provider did not return image bytes')
     if (!bytes.length || bytes.length > 12_000_000) throw new Error('Generated image exceeds byte limit')
