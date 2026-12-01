@@ -3,6 +3,7 @@ import { relative, join, isAbsolute } from 'node:path'
 import { JsonlRpcClient, type RpcMessage } from '../../transport/src/index.ts'
 import type { ProfileConfig, HarnessEvent } from '@fastrd/harness-protocol'
 import type { StoredSession } from './store.ts'
+import { mcpBearerToken, mcpServers, type CatalogCommand, type McpPlugin } from './mcp.ts'
 
 export interface ProviderInput {
   isolated?: boolean; hostWorkspace?: string;
@@ -10,27 +11,48 @@ export interface ProviderInput {
   task: 'text' | 'image';
   artifact: (data: Record<string, unknown>) => void
   session: StoredSession; profile: ProfileConfig; content: string; images: { path: string; mediaType: string; base64: string }[]; skills: string[]; signal: AbortSignal
+  mcp?: McpPlugin[]
+  catalogCommand?: CatalogCommand
   emit: (type: HarnessEvent['type'], data: Record<string, unknown>) => void
   bind: (id: string) => void
   approval: (id: string, answer: (decision: 'accept' | 'decline') => void) => void
 }
 export type Execute = (input: ProviderInput) => Promise<string>
-function environment(p: ProfileConfig): Record<string, string> {
+function environment(p: ProfileConfig, plugins: McpPlugin[] = []): Record<string, string> {
   const env: Record<string, string> = {}
   for (const key of ['PATH', 'HOME', 'USER', 'LANG', 'LC_ALL', 'TMPDIR', 'SYSTEMROOT', 'APPDATA']) if (process.env[key]) env[key] = process.env[key]!
-  return { ...env, ...p.env }
+  Object.assign(env, p.env)
+  for (const plugin of plugins) {
+    if (plugin.transport !== 'http' || !plugin.bearerTokenEnv) continue
+    const key = plugin.bearerTokenEnv
+    const token = mcpBearerToken(plugin, p)
+    if (!token) throw new Error(`Missing authentication for MCP plugin ${plugin.id}`)
+    env[key] = token
+  }
+  return env
 }
 const object = (value: any): Record<string, any> => value && typeof value === 'object' ? value : {}
 export const execute: Execute = input => input.profile.provider === 'codex' ? codex(input) : claude(input)
 
 async function codex(input: ProviderInput): Promise<string> {
   const { profile: p, session: s } = input
-  const restrictions = ['features.multi_agent=false', 'features.apps=false', 'features.plugins=false', 'features.hooks=false', 'web_search="disabled"', 'mcp_servers={}']
+  const plugins = input.mcp ?? []
+  const mcp = mcpServers(plugins, s.workspace, input.catalogCommand)
+  const servers = mcp.map(server => {
+    const options = 'url' in server
+      ? { url: server.url, ...(server.bearerTokenEnv ? { bearer_token_env_var: server.bearerTokenEnv } : {}) }
+      : { command: server.command, args: server.args, cwd: s.workspace }
+    const fields = Object.entries({ ...options, ...(server.tools ? { enabled_tools: server.tools } : {}) })
+      .map(([name, value]) => `${name}=${JSON.stringify(value)}`)
+    return `${server.id}={${fields.join(',')}}`
+  })
+  const restrictions = ['features.multi_agent=false', 'features.apps=false', 'features.plugins=false', 'features.hooks=false', 'web_search="disabled"', `mcp_servers={${servers.join(',')}}`]
   if(input.isolated)restrictions.push('model_provider="harness"','model_providers.harness={name="Harness",base_url="http://127.0.0.1:4387/v1",env_key="OPENAI_API_KEY",wire_api="responses",supports_websockets=false}')
   if (input.task === 'image') restrictions.push('features.image_generation=true')
   if (p.policy === 'review' || input.task === 'image') restrictions.push('features.shell_tool=false', 'features.unified_exec=false')
-  const rpc = new JsonlRpcClient({ commandFactory: () => input.launch ? input.launch('codex', [...p.args, 'app-server', ...restrictions.flatMap(x => ['-c', x])]) : ({ command: p.command ?? 'codex', args: [...p.args, 'app-server', ...restrictions.flatMap(x => ['-c', x])], cwd: s.workspace, env: environment(p) }), maxRecordBytes: 16_000_000, maxStderrLines: 0, stopTimeoutMs: 1000 })
+  const rpc = new JsonlRpcClient({ commandFactory: () => input.launch ? input.launch('codex', [...p.args, 'app-server', ...restrictions.flatMap(x => ['-c', x])]) : ({ command: p.command ?? 'codex', args: [...p.args, 'app-server', ...restrictions.flatMap(x => ['-c', x])], cwd: s.workspace, env: environment(p, plugins) }), maxRecordBytes: 16_000_000, maxStderrLines: 0, stopTimeoutMs: 1000 })
   let threadId = '', turnId = '', output = '', settled = false, imageCalls = 0
+  let finalAnswer: string | undefined
   let imageResult: Promise<void> | undefined
   const captureImage = async (item: Record<string, any>) => {
     if (item.failure || item.status !== 'completed') throw new Error('Image generation failed')
@@ -56,10 +78,26 @@ async function codex(input: ProviderInput): Promise<string> {
   const handle = (message: RpcMessage) => {
     const params = object(message.params), item = object(params.item)
     if (message.id !== undefined && message.method) {
-      if (params.threadId !== threadId || turnId && params.turnId !== turnId || input.task === 'image' || p.policy !== 'workspace' || !message.method.endsWith('/requestApproval')) { rpc.respondError(message.id, -32601, 'Host capability is not permitted'); return }
+      if (params.threadId !== threadId || turnId && params.turnId !== turnId || input.task === 'image' || p.policy !== 'workspace') {
+        rpc.respondError(message.id, -32601, 'Host capability is not permitted'); return
+      }
+      const elicitation = message.method === 'mcpServer/elicitation/request'
+      // This approval surface handles binary confirmation. Data-entry and
+      // authentication flows must stay with the MCP service's own client.
+      const simpleConfirmation = params.mode === 'form'
+        && params.requestedSchema?.type === 'object'
+        && Object.keys(params.requestedSchema.properties ?? {}).length === 0
+        && plugins.some(plugin => plugin.id === params.serverName)
+      if (!(elicitation ? simpleConfirmation : message.method.endsWith('/requestApproval'))) {
+        rpc.respondError(message.id, -32601, 'Host capability is not permitted'); return
+      }
       const id = crypto.randomUUID()
-      input.approval(id, decision => { rpc.respond(message.id!, { decision }); input.emit('approval.resolved', { approvalId: id, decision }) })
-      input.emit('approval.requested', { approvalId: id, reason: String(params.reason ?? params.command ?? 'Provider requests permission') })
+      input.approval(id, decision => {
+        rpc.respond(message.id!, elicitation ? { action: decision, content: decision === 'accept' ? {} : null } : { decision })
+        input.emit('approval.resolved', { approvalId: id, decision })
+      })
+      const reason = elicitation ? `${params.serverName}: ${params.message}` : params.reason ?? params.command ?? 'Provider requests permission'
+      input.emit('approval.requested', { approvalId: id, reason: String(reason) })
       return
     }
     if (settled || params.threadId !== threadId) return
@@ -78,15 +116,20 @@ async function codex(input: ProviderInput): Promise<string> {
     if (message.method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
       seenDeltas.add(String(params.itemId)); output += params.delta; input.emit('assistant.delta', { text: params.delta })
     }
-    if (message.method === 'item/completed' && item.type === 'agentMessage' && typeof item.text === 'string' && !seenDeltas.has(String(item.id))) { output += item.text; input.emit('assistant.delta', { text: item.text }) }
-    if (message.method === 'item/started' && item.type !== 'agentMessage') input.emit('activity', { kind: item.type, title: item.command ?? item.type })
+    if (message.method === 'item/completed' && item.type === 'agentMessage' && typeof item.text === 'string') {
+      if (item.phase === 'final_answer') finalAnswer = item.text
+      if (!seenDeltas.has(String(item.id))) { output += item.text; input.emit('assistant.delta', { text: item.text }) }
+    }
+    if (message.method === 'item/started' && item.type !== 'agentMessage') {
+      input.emit('activity', { kind: item.type, title: item.type === 'mcpToolCall' ? `${item.server}/${item.tool}` : item.command ?? item.type })
+    }
     if (message.method === 'error' && params.willRetry === false) fail(new Error(String(object(params.error).message ?? 'Codex failed')))
     if (message.method === 'turn/completed') {
       const turn = object(params.turn)
       if (turn.status === 'failed') fail(new Error(String(object(turn.error).message ?? 'Codex failed')))
       else if (turn.status === 'interrupted') fail(new DOMException('Cancelled', 'AbortError'))
-      else if (input.task === 'image') { if (!imageResult) fail(new Error('Provider did not generate an image')); else void imageResult.then(() => { settled = true; resolve(output) }, fail) }
-      else { settled = true; resolve(output) }
+      else if (input.task === 'image') { if (!imageResult) fail(new Error('Provider did not generate an image')); else void imageResult.then(() => { settled = true; resolve(finalAnswer ?? output) }, fail) }
+      else { settled = true; resolve(finalAnswer ?? output) }
     }
   }
   const abort = () => { fail(new DOMException('Cancelled', 'AbortError')); void rpc.stop() }
@@ -118,8 +161,13 @@ async function claude(input: ProviderInput): Promise<string> {
   const { profile: p, session: s } = input
   if (p.policy !== 'review' || input.skills.length) throw new Error('Claude supports review mode without native skills; use a Codex workspace profile for file tools')
   const id = s.providerId ?? crypto.randomUUID()
-  const args = [...p.args, '--bare', '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--permission-mode', 'dontAsk', '--model', p.model, s.providerId ? '--resume' : '--session-id', id]
-  const launch=input.launch?.('claude',args)??{command:p.command??'claude',args,env:environment(p),cwd:s.workspace}
+  const plugins = input.mcp ?? []
+  const servers = Object.fromEntries(mcpServers(plugins, s.workspace, input.catalogCommand).map(server => [server.id, 'url' in server
+    ? { type: 'http', url: server.url, ...(server.bearerTokenEnv ? { headers: { Authorization: 'Bearer ${' + server.bearerTokenEnv + '}' } } : {}) }
+    : { type: 'stdio', command: server.command, args: server.args }]))
+  const allowedTools = plugins.flatMap(plugin => (plugin.tools ?? ['*']).map(tool => `mcp__${plugin.id}__${tool}`))
+  const args = [...p.args, '--bare', '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', '', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: servers }), ...(allowedTools.length ? ['--allowedTools', ...allowedTools] : []), '--permission-mode', 'dontAsk', '--model', p.model, s.providerId ? '--resume' : '--session-id', id]
+  const launch=input.launch?.('claude',args)??{command:p.command??'claude',args,env:environment(p, plugins),cwd:s.workspace}
   const child = Bun.spawn([launch.command,...launch.args], { ...launch, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' })
   let timer: ReturnType<typeof setTimeout> | undefined
   const abort = () => { child.kill('SIGTERM'); timer = setTimeout(() => child.kill('SIGKILL'), 1000) }
@@ -131,6 +179,10 @@ async function claude(input: ProviderInput): Promise<string> {
     if (m.session_id && m.session_id !== id) throw new Error('Claude session mismatch')
     if (m.parent_tool_use_id) return
     if (m.type === 'system' && m.subtype === 'init') input.bind(id)
+    if (m.type === 'stream_event' && m.event?.type === 'content_block_start') {
+      const block = m.event.content_block
+      if (block?.type === 'tool_use' && typeof block.name === 'string') input.emit('activity', { kind: 'mcpToolCall', title: block.name })
+    }
     const emit = (text: string) => { output += text; input.emit('assistant.delta', { text }) }
     if (m.type === 'stream_event' && m.event?.delta?.type === 'text_delta') { partial = true; emit(m.event.delta.text) }
     if (m.type === 'assistant' && !partial) for (const b of m.message?.content ?? []) if (b.type === 'text') emit(b.text)
@@ -152,7 +204,8 @@ async function claude(input: ProviderInput): Promise<string> {
     input.signal.throwIfAborted()
     if (code !== 0 || !final || final.is_error) throw new Error('Claude exited without a successful result')
     input.bind(id)
-    if (!output && typeof final.result === 'string') { output = final.result; input.emit('assistant.delta', { text: output }) }
-    return output
+    if (typeof final.result !== 'string') return output
+    if (!output) input.emit('assistant.delta', { text: final.result })
+    return final.result
   } finally { input.signal.removeEventListener('abort', abort); child.kill('SIGKILL'); await child.exited; clearTimeout(timer) }
 }

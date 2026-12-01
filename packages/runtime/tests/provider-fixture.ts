@@ -16,7 +16,12 @@ for await(const line of createInterface({input:process.stdin})){
    await writeFile(path,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1kAAAAASUVORK5CYII=','base64'))
    send({method:'item/started',params:{threadId:'fixture-thread',turnId:'fixture-turn',item:{id:'image',type:'imageGeneration'}}})
    send({method:'item/completed',params:{threadId:'fixture-thread',turnId:'fixture-turn',item:{id:'image',type:'imageGeneration',status:'completed',fileId:'attachment-id',savedPath:path,inputImages:[]}}})
-  }else send({method:'item/agentMessage/delta',params:{threadId:'fixture-thread',turnId:'fixture-turn',itemId:'message',delta:'hello'}})
+  }else{
+   send({method:'item/agentMessage/delta',params:{threadId:'fixture-thread',turnId:'fixture-turn',itemId:'comment',delta:'checking…'}})
+   send({method:'item/completed',params:{threadId:'fixture-thread',turnId:'fixture-turn',item:{id:'comment',type:'agentMessage',phase:'commentary',text:'checking…'}}})
+   send({method:'item/agentMessage/delta',params:{threadId:'fixture-thread',turnId:'fixture-turn',itemId:'message',delta:'hello'}})
+   send({method:'item/completed',params:{threadId:'fixture-thread',turnId:'fixture-turn',item:{id:'message',type:'agentMessage',phase:'final_answer',text:'hello'}}})
+  }
   result(request.id,{turn:{id:'fixture-turn'}})
   send({method:'turn/completed',params:{threadId:'fixture-thread',turn:{id:'fixture-turn',status:'completed'}}})
  }

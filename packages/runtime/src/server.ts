@@ -7,8 +7,9 @@ import { Store, type StoredSession, type StoredRun } from './store.ts'
 import { execute, type Execute } from './providers.ts'
 import { authenticator, type CASConfig } from './auth.ts'
 import { snapshot, importFiles } from '../../files/src/index.ts'
+import { matchesMcp, mcpBearerToken, type CatalogCommand, type McpPlugin } from './mcp.ts'
 
-export interface RuntimeOptions { dataDir: string; token: string; mode: 'local' | 'cloud'; maxConcurrentRuns?: number; cas?: CASConfig; container?: ContainerConfiguration; execute?: Execute; authenticate?: (r: Request) => Promise<Principal> }
+export interface RuntimeOptions { dataDir: string; token: string; mode: 'local' | 'cloud'; maxConcurrentRuns?: number; cas?: CASConfig; container?: ContainerConfiguration; mcpPlugins?: McpPlugin[]; catalogCommand?: CatalogCommand; execute?: Execute; authenticate?: (r: Request) => Promise<Principal> }
 export class Runtime {
   private container?: ContainerExecutor
   readonly store: Store
@@ -39,6 +40,13 @@ export class Runtime {
   }
   private publicSession(s: StoredSession) { const { subject, workspace, providerId, ...view } = s; return view }
   private publicRun(r: StoredRun): Run { const { fingerprint, ...view } = r; return view }
+  private plugins(profile: ProfileConfig, session?: StoredSession) {
+    return this.options.mode === 'local' ? (this.options.mcpPlugins ?? []).filter(plugin => matchesMcp(plugin, profile, session)) : []
+  }
+  private profileView(profile: ProfileConfig, session?: StoredSession) {
+    const view = publicProfile(profile)
+    return { ...view, capabilities: { ...view.capabilities, mcp: this.plugins(profile, session).length > 0 } }
+  }
   async saveProfile(value: unknown, expectedVersion?: number) {
     const parsed = ProfileInput.parse(value), old = this.store.get<ProfileConfig>('profile', parsed.id)
     if (old && !Object.prototype.hasOwnProperty.call(value, 'env')) parsed.env = old.env
@@ -49,7 +57,7 @@ export class Runtime {
     await mkdir(parsed.workspaceRoot, { recursive: true, mode: 0o700 })
     const profile = { ...parsed, workspaceRoot: await realpath(parsed.workspaceRoot), version: (old?.version ?? 0) + 1 }
     if ((this.store.get<ProfileConfig>('profile', parsed.id)?.version ?? 0) !== (old?.version ?? 0)) throw new HarnessError(409, 'VERSION_CONFLICT', 'Profile changed while saving')
-    this.store.put('profile', profile); return publicProfile(profile)
+    this.store.put('profile', profile); return this.profileView(profile)
   }
   async fetch(request: Request): Promise<Response> {
     try {
@@ -86,7 +94,7 @@ export class Runtime {
         }
       }
       if (path[0] === 'profiles' && path.length === 1) {
-        if (request.method === 'GET') return json(this.store.profiles().filter(p => principal.admin || p.subjects.includes(principal.subject)).map(publicProfile))
+        if (request.method === 'GET') return json(this.store.profiles().filter(p => principal.admin || p.subjects.includes(principal.subject)).map(profile => this.profileView(profile)))
         if (request.method === 'PUT') {
           if (!principal.admin) throw new HarnessError(403, 'ADMIN_REQUIRED', 'Profiles are managed by the environment administrator')
           const input = await body(); return json(await this.saveProfile(input.profile, input.expectedVersion))
@@ -138,7 +146,7 @@ export class Runtime {
           if (active.length >= (this.options.maxConcurrentRuns ?? 32)) throw new HarnessError(429, 'RUN_LIMIT', 'Runtime concurrency limit reached')
           if (active.some(r => r.sessionId === session.id || p.policy === 'workspace' && this.store.get<StoredSession>('session', r.sessionId)?.workspace === session.workspace)) throw new HarnessError(409, 'SESSION_BUSY', 'A turn is already running in this workspace')
           if (active.filter(r => r.profile.id === p.id).length >= p.maxConcurrentRuns) throw new HarnessError(429, 'RUN_LIMIT', 'Profile concurrency limit reached')
-          const run: StoredRun = { id: crypto.randomUUID(), sessionId: session.id, requestId: input.requestId, fingerprint, content: input.content, output: '', status: 'running', profile: publicProfile(p), createdAt: new Date().toISOString() }
+          const run: StoredRun = { id: crypto.randomUUID(), sessionId: session.id, requestId: input.requestId, fingerprint, content: input.content, output: '', status: 'running', profile: this.profileView(p, session), createdAt: new Date().toISOString() }
           this.store.db.transaction(() => { this.store.put('run', run); this.store.event(run, 'run.started', { profile: run.profile }) })()
           const controller = new AbortController(), approvals = new Map<string, (decision: 'accept' | 'decline') => void>()
           const done = this.executeRun(session, run, p, input, controller, approvals)
@@ -181,7 +189,10 @@ export class Runtime {
     const imageDir = join(this.options.dataDir, 'inputs', run.id)
     let timedOut = false
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, profile.timeoutMs)
-    const redact = (text: string) => Object.values(profile.env).filter(v => v.length >= 8).reduce((s, value) => s.replaceAll(value, '[REDACTED]'), text)
+    const mcp = input.task === 'text' ? this.plugins(profile, session) : []
+    const secrets = [...Object.values(profile.env), ...mcp.map(plugin => mcpBearerToken(plugin, profile))]
+      .filter((value): value is string => Boolean(value && value.length >= 8))
+    const redact = (text: string) => secrets.reduce((s, value) => s.replaceAll(value, '[REDACTED]'), text)
     const safeData = (value: any): any => typeof value === 'string' ? redact(value) : Array.isArray(value) ? value.map(safeData) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, safeData(item)])) : value
     try {
       await mkdir(imageDir, { recursive: true, mode: 0o700 })
@@ -193,6 +204,8 @@ export class Runtime {
         const path = join(imageDir, String(i)); await writeFile(path, bytes, { mode: 0o600 }); images.push({ ...image, path: resolve(path) })
       }
       const output = await (this.options.mode==='cloud' ? this.container!.execute : this.options.execute ?? execute)({ task: input.task, artifact: data => { const id = crypto.randomUUID(); this.store.put('artifact', { id, runId: run.id, data } as any); this.store.event(run, 'artifact.created', { artifactId: id, mediaType: data.mediaType }) }, session, profile, content: input.content, images, skills: input.skills, signal: controller.signal,
+        mcp,
+        catalogCommand: this.options.catalogCommand,
         bind: providerId => { session.providerId = providerId; this.store.put('session', session) },
         emit: (type, data) => {
           if (controller.signal.aborted) return

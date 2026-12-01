@@ -5,14 +5,15 @@ import { join } from 'node:path'
 import { Runtime } from '../src/server.ts'
 import { HarnessClient } from '../../client/src/index.ts'
 import type { Execute } from '../src/providers.ts'
+import { McpConfiguration, type McpPlugin } from '../src/mcp.ts'
 import { snapshot, importFiles, hash } from '../../files/src/index.ts'
 
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => { for (const dispose of cleanup.splice(0)) await dispose() })
-async function setup(execute: Execute = async input => { input.emit('assistant.delta', { text: '你好' }); return '你好' }, maxConcurrentRuns?: number) {
+async function setup(execute: Execute = async input => { input.emit('assistant.delta', { text: '你好' }); return '你好' }, maxConcurrentRuns?: number, mcpPlugins?: McpPlugin[]) {
   const dir = await mkdtemp(join(tmpdir(), 'fastharness-test-'))
   const token = 'a'.repeat(40)
-  const runtime = new Runtime({ dataDir: dir, token, mode: 'local', execute, maxConcurrentRuns, authenticate: async request => ({ subject: request.headers.get('authorization')?.slice(7) ?? 'alice', admin: request.headers.get('authorization') === 'Bearer admin', local: request.headers.get('authorization') === 'Bearer admin' }) })
+  const runtime = new Runtime({ dataDir: dir, token, mode: 'local', execute, maxConcurrentRuns, mcpPlugins, authenticate: async request => ({ subject: request.headers.get('authorization')?.slice(7) ?? 'alice', admin: request.headers.get('authorization') === 'Bearer admin', local: request.headers.get('authorization') === 'Bearer admin' }) })
   await runtime.saveProfile({ id: 'codex', name: 'Test', provider: 'codex', model: 'fixture', policy: 'review', workspaceRoot: join(dir, 'workspace'), apps: ['fastharness','fastppt','fastwrite','fastfigure'], subjects: ['alice','bob'], env: { API_KEY: 'not-a-real-provider-secret' } })
   const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: request => runtime.fetch(request) })
   cleanup.push(async () => { await server.stop(true); await runtime.close(); await rm(dir, { recursive: true, force: true }) })
@@ -20,6 +21,24 @@ async function setup(execute: Execute = async input => { input.emit('assistant.d
   const session = await client().createSession({ app: 'fastwrite', projectId: 'paper', profileId: 'codex' })
   return { runtime, client, session, server, dir }
 }
+test('MCP reaches only the configured app, profile, project and task', async () => {
+  const plugin = { id: 'papers', transport: 'http', url: 'https://papers.example.test/mcp', apps: ['fastwrite'], profiles: ['codex'], projectId: 'paper', tools: ['search'] }
+  const { client, runtime, session } = await setup(async input => JSON.stringify(input.mcp?.map(plugin => plugin.id)),
+    undefined, McpConfiguration.parse({ plugins: [plugin] }).plugins)
+  const { version, ...profile } = runtime.store.profiles()[0]!
+  await runtime.saveProfile({ ...profile, imageGeneration: true }, version)
+  const otherApp = await client().createSession({ app: 'fastfigure', projectId: 'paper', profileId: 'codex' })
+  const otherProject = await client().createSession({ app: 'fastwrite', projectId: 'other', profileId: 'codex' })
+  for (const [target, task, expected] of [
+    [session, 'text', ['papers']], [session, 'image', []], [otherApp, 'text', []], [otherProject, 'text', []],
+  ] as const) {
+    const run = await client().start(target.id, { task, content: 'test' })
+    const final = (await Array.fromAsync(client().events(run.id))).at(-1)
+    expect(JSON.parse(String(final?.data.output))).toEqual(expected)
+  }
+  expect(JSON.stringify(await client().profiles())).not.toContain(plugin.url)
+  expect(McpConfiguration.safeParse({ plugins: [{ ...plugin, url: 'http://papers.example.test/mcp' }] }).success).toBe(false)
+})
 test('durable ordered events, idempotency and frozen secret-free profile', async () => {
   let count = 0
   const { runtime, client, session } = await setup(async input => { count++; input.emit('assistant.delta', { text: 'not-a-real-provider-secret' }); return 'result' })

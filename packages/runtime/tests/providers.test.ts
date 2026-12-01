@@ -14,7 +14,7 @@ for(const task of ['text','image'] as const)test(`native Codex ${task} event con
   const input:ProviderInput={task,profile,session:{id:'session',subject:'alice',app:'fastfigure',projectId:'project',profileId:'native',title:'Fixture',createdAt:'',updatedAt:'',workspace:root},content:task,images:[],skills:[],signal:AbortSignal.timeout(10000),emit:(_type,data)=>{if(data.text)events.push(String(data.text))},bind:id=>expect(id).toBe('fixture-thread'),approval:()=>{throw new Error('Unexpected approval')},artifact:data=>artifacts.push(data)}
   const output=await execute(input)
   expect(events.join('')).not.toContain('must not leak')
-  if(task==='text'){expect(output).toBe('hello');expect(events).toEqual(['hello'])}
+  if(task==='text'){expect(output).toBe('hello');expect(events).toEqual(['checking…','hello'])}
   else{expect(artifacts).toHaveLength(1);expect(artifacts[0]!.mediaType).toBe('image/png');expect(String(artifacts[0]!.base64)).toStartWith('iVBOR')}
  }finally{await rm(root,{recursive:true,force:true})}
 },15000)

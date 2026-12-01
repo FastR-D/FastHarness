@@ -1,0 +1,94 @@
+name: Release the FastHarness client
+
+on:
+  pull_request:
+    paths:
+      - 'apps/client/**'
+      - 'packages/**'
+      - 'scripts/build-client.ts'
+      - 'package.json'
+      - 'bun.lock'
+      - '.github/workflows/client-release.yml'
+  push:
+    tags: ['client-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            bun-target: bun-linux-x64-baseline
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            bun-target: bun-linux-arm64
+          - platform: macos-x64
+            runner: macos-15-intel
+            bun-target: bun-darwin-x64
+          - platform: macos-arm64
+            runner: macos-15
+            bun-target: bun-darwin-arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.0'
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck && bun run test
+      - name: Compile the native executable
+        run: bun run build:client
+        env:
+          FASTHARNESS_BUN_TARGET: ${{ matrix.bun-target }}
+      - name: Verify the standalone executable
+        run: bun run test:client
+      - name: Check tag version
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "client-v$(dist/fastharness --version)"
+      - name: Archive the verified binary
+        run: |
+          mkdir -p release
+          tar -czf "release/fastharness-${{ matrix.platform }}.tar.gz" -C dist fastharness
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-${{ matrix.platform }}
+          path: release/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/client-v')
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: client-*
+          path: release
+          merge-multiple: true
+      - name: Write archive checksums
+        working-directory: release
+        run: |
+          sha256sum fastharness-linux-{x64,arm64}.tar.gz fastharness-macos-{x64,arm64}.tar.gz > SHA256SUMS
+      - name: Attach binaries to the verified tag
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/*.tar.gz release/SHA256SUMS \
+            --verify-tag --title "FastHarness Client ${GITHUB_REF_NAME#client-}" \
+            --notes "Standalone FastHarness local bridge with embedded UI and MCP catalog. Download the archive for your platform, extract it, and run fastharness. See RELEASING.md for verification and setup."

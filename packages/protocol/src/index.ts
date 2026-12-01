@@ -18,7 +18,7 @@ export const ProfileInput = z.object({
   skills: z.record(ID, z.object({ name: z.string().min(1), path: z.string().min(1), version: z.string().min(1) }).strict()).default({}),
 }).strict()
 export type ProfileConfig = z.infer<typeof ProfileInput> & { version: number }
-export interface Capabilities { imageGeneration: boolean; images: boolean; approvals: boolean; skills: boolean; workspace: boolean; resume: boolean; fork: boolean }
+export interface Capabilities { imageGeneration: boolean; images: boolean; approvals: boolean; skills: boolean; workspace: boolean; resume: boolean; fork: boolean; mcp?: boolean }
 export interface Profile { id: string; name: string; provider: z.infer<typeof Provider>; model: string; policy: 'review' | 'workspace'; version: number; apps: z.infer<typeof App>[]; capabilities: Capabilities; skills: string[]; skillVersions: Record<string, string> }
 export interface Session { id: string; app: z.infer<typeof App>; projectId: string; profileId: string; title: string; createdAt: string; updatedAt: string }
 export type RunStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'

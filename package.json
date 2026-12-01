@@ -10,8 +10,12 @@
   "scripts": {
     "dev": "bun apps/client/main.ts",
     "start": "bun apps/client/main.ts",
+    "setup:local": "bun scripts/configure-local.ts",
+    "setup:mcp": "bun scripts/configure-mcp.ts",
     "serve": "bun packages/runtime/src/main.ts",
     "build": "bun scripts/build.ts",
+    "build:client": "bun scripts/build-client.ts",
+    "test:client": "bun packages/runtime/tests/smoke-client.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test packages/runtime/tests packages/client/tests",
     "test:transport": "bun run --cwd packages/transport test"
