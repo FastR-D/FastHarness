@@ -4,7 +4,7 @@ Bun 1.4.0 客户端与 Harness Runtime。客户端可使用本地环境，也可
 
 ## 运行
 
-可以从 [GitHub Releases](https://github.com/FastR-D/Fastharness/releases) 下载 Linux 或 macOS 的本机桥接可执行文件。解压运行 `./fastharness` 即可启动客户端。安装和校验见 [发布说明](RELEASING.md#standalone-local-client)。
+本机桥接客户端通过 [GitHub Releases](https://github.com/FastR-D/Fastharness/releases) 发布。Linux 和 macOS 解压后运行 `./fastharness`，Windows x64 ZIP 解压后在 PowerShell 运行 `.\fastharness.exe`。安装和校验见 [发布说明](RELEASING.md#standalone-local-client)。
 
 ```sh
 bun install --frozen-lockfile

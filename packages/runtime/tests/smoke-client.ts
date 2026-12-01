@@ -6,20 +6,23 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 const directory = await mkdtemp(join(tmpdir(), 'fastharness-built-'))
-const binary = join(directory, 'FastHarness Client')
+const windows = process.platform === 'win32'
+const binary = join(directory, windows ? 'FastHarness Client.exe' : 'FastHarness Client')
 const manifest = join(directory, 'catalog.json')
+const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT
 const env = {
   HOME: directory, PATH: directory, FASTHARNESS_DATA: join(directory, 'data'),
+  ...(windows ? { USERPROFILE: directory, TEMP: directory, TMP: directory, ...(systemRoot ? { SystemRoot: systemRoot } : {}) } : {}),
   FASTHARNESS_PORT: '0', FASTHARNESS_PRINT_LOGIN_LINK: 'false',
   FASTHARNESS_MCP_CONFIG: join(directory, 'mcp.json'),
   FASTHARNESS_PROFILES: join(directory, 'profiles.json'),
 }
-const from = resolve(process.argv[2] ?? 'dist/fastharness')
+const from = resolve(process.argv[2] ?? join('dist', windows ? 'fastharness.exe' : 'fastharness'))
 const { version } = await Bun.file(new URL('../../../package.json', import.meta.url)).json()
 let bridge: Bun.Subprocess<'ignore', 'pipe', 'inherit'> | undefined
 try {
   await copyFile(from, binary)
-  await chmod(binary, 0o755)
+  if (!windows) await chmod(binary, 0o755)
   await Promise.all([
     Bun.write(manifest, JSON.stringify({ name: 'smoke-test', entries: [{ id: 'draft', kind: 'skill', title: 'Draft', summary: 'Test' }] })),
     Bun.write(env.FASTHARNESS_MCP_CONFIG, JSON.stringify({ plugins: [{ id: 'catalog', transport: 'catalog', apps: ['fastharness'], manifest }] })),
@@ -35,7 +38,7 @@ try {
   bridge = Bun.spawn([binary], { cwd: directory, env, stdin: 'ignore', stdout: 'pipe', stderr: 'inherit' })
   let url: string | undefined
   const lines = bridge.stdout.pipeThrough(new TextDecoderStream()).getReader()
-  const timeout = AbortSignal.timeout(12_000)
+  const timeout = AbortSignal.timeout(windows ? 30_000 : 12_000)
   timeout.addEventListener('abort', () => bridge?.kill())
   let log = ''
   try {
@@ -43,7 +46,7 @@ try {
       const row = await lines.read()
       if (row.done) throw new Error('FastHarness exited before startup')
       log += row.value
-      url = /^FastHarness: (http:\/\/127\.0\.0\.1:\d+\/)\n/m.exec(log)?.[1]
+      url = /^FastHarness: (http:\/\/127\.0\.0\.1:\d+\/)\r?\n/m.exec(log)?.[1]
     }
   } finally {
     lines.releaseLock()

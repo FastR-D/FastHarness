@@ -37,6 +37,9 @@ jobs:
           - platform: macos-arm64
             runner: macos-15
             bun-target: bun-darwin-arm64
+          - platform: windows-x64
+            runner: windows-2025
+            bun-target: bun-windows-x64-baseline
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,7 +48,10 @@ jobs:
         with:
           bun-version: '1.4.0'
       - run: bun install --frozen-lockfile
-      - run: bun run typecheck && bun run test
+      - run: bun run typecheck
+      - name: Run runtime and SDK tests
+        if: runner.os != 'Windows'
+        run: bun run test
       - name: Compile the native executable
         run: bun run build:client
         env:
@@ -53,16 +59,31 @@ jobs:
       - name: Verify the standalone executable
         run: bun run test:client
       - name: Check tag version
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' && runner.os != 'Windows'
         run: test "$GITHUB_REF_NAME" = "client-v$(dist/fastharness --version)"
-      - name: Archive the verified binary
+      - name: Check Windows tag version
+        if: github.ref_type == 'tag' && runner.os == 'Windows'
+        run: |
+          $version = & ./dist/fastharness.exe --version
+          if ($LASTEXITCODE -ne 0 -or $env:GITHUB_REF_NAME -cne "client-v$version") {
+            throw "Client release tag must match the executable version"
+          }
+      - name: Archive the verified Unix binary
+        if: runner.os != 'Windows'
         run: |
           mkdir -p release
           tar -czf "release/fastharness-${{ matrix.platform }}.tar.gz" -C dist fastharness
+      - name: Archive the verified Windows binary
+        if: runner.os == 'Windows'
+        run: |
+          New-Item -ItemType Directory -Path release -Force | Out-Null
+          Compress-Archive -LiteralPath dist/fastharness.exe -DestinationPath "release/fastharness-${{ matrix.platform }}.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: client-${{ matrix.platform }}
-          path: release/*.tar.gz
+          path: |
+            release/*.tar.gz
+            release/*.zip
           if-no-files-found: error
           compression-level: 0
 
@@ -86,9 +107,9 @@ jobs:
       - name: Write archive checksums
         working-directory: release
         run: |
-          sha256sum fastharness-linux-{x64,arm64}.tar.gz fastharness-macos-{x64,arm64}.tar.gz > SHA256SUMS
+          sha256sum fastharness-linux-{x64,arm64}.tar.gz fastharness-macos-{x64,arm64}.tar.gz fastharness-windows-x64.zip > SHA256SUMS
       - name: Attach binaries to the verified tag
         run: |
-          gh release create "$GITHUB_REF_NAME" release/*.tar.gz release/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" release/*.tar.gz release/*.zip release/SHA256SUMS \
             --verify-tag --title "FastHarness Client ${GITHUB_REF_NAME#client-}" \
-            --notes "Standalone FastHarness local bridge with embedded UI and MCP catalog. Download the archive for your platform, extract it, and run fastharness. See RELEASING.md for verification and setup."
+            --notes "Standalone FastHarness local bridge with embedded UI and MCP catalog. Download the archive for your platform, extract it, and run fastharness (fastharness.exe on Windows). See RELEASING.md for verification and setup."

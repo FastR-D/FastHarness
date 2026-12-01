@@ -3,7 +3,9 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const output = resolve(process.argv[2] ?? join(root, 'dist/fastharness'))
+const target = process.env.FASTHARNESS_BUN_TARGET
+const windows = target ? target.startsWith('bun-windows-') : process.platform === 'win32'
+const output = resolve(process.argv[2] ?? join(root, 'dist', windows ? 'fastharness.exe' : 'fastharness'))
 const dist = join(root, 'dist')
 await Promise.all([mkdir(dist, { recursive: true }), mkdir(dirname(output), { recursive: true })])
 const stage = await mkdtemp(join(dist, 'client-build-'))
@@ -37,7 +39,6 @@ else if (!argument) await startClient({
 else throw new Error('Usage: fastharness [--version | mcp-catalog <manifest>]')
 `)
   const args = [process.execPath, 'build', '--compile', '--no-compile-autoload-dotenv', '--no-compile-autoload-bunfig', '--outfile', output, entry]
-  const target = process.env.FASTHARNESS_BUN_TARGET
   if (target) args.push('--target', target)
   const compiler = Bun.spawn(args, { cwd: root, stdout: 'inherit', stderr: 'inherit' })
   if (await compiler.exited) throw new Error('FastHarness executable compilation failed')
